@@ -6,6 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY --from=ghcr.io/astral-sh/uv:0.12.9 /uv /uvx /bin/
 COPY pyproject.toml uv.lock ./
+COPY alembic.ini ./
+COPY alembic ./alembic
 COPY app ./app
 RUN uv sync --frozen --no-dev
 

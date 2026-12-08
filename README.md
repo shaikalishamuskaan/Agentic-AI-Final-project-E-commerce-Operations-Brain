@@ -17,11 +17,18 @@ Copy `.env.example` to `.env` and replace its local placeholders. From the
 repository root, run:
 
 ```powershell
-docker-compose -f infra/docker/docker-compose.yml up --build
+docker-compose -f infra/docker/docker-compose.yml up --build -d
 ```
 
 The API health endpoint is `http://localhost:8000/health`; the Vite frontend is
 at `http://localhost:5173`.
+
+After the services are running, apply application-owned database migrations:
+
+```powershell
+docker-compose -f infra/docker/docker-compose.yml exec api uv run alembic upgrade head
+Invoke-WebRequest -Uri http://localhost:8000/health/ready -UseBasicParsing
+```
 
 ## Backend checks
 
