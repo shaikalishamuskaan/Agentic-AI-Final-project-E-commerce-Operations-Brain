@@ -5,7 +5,9 @@ description = "AI-assisted e-commerce operations investigation application"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "alembic>=1.14,<2.0",
+    "bcrypt>=4.2,<6.0",
     "fastapi>=0.115,<1.0",
+    "PyJWT>=2.10,<3.0",
     "pydantic-settings>=2.7,<3.0",
     "psycopg[binary]>=3.2,<4.0",
     "sqlalchemy>=2.0,<3.0",
@@ -29,7 +31,7 @@ packages = ["app"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-addopts = "-p no:cacheprovider --basetemp=.pytest-tmp"
+addopts = "-p no:cacheprovider"
 
 [tool.ruff]
 line-length = 100

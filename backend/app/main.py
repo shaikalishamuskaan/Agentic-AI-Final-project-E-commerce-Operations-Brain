@@ -5,12 +5,16 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.v1 import router as api_v1_router
 from app.config import Settings, get_settings
+from app.core.exceptions import ApiError
 from app.core.logging import configure_logging
 from app.core.request_context import RequestContextMiddleware, current_request_id
 from app.database.session import create_database_engine, create_session_factory
@@ -47,6 +51,51 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = create_session_factory(engine)
     app.add_middleware(RequestContextMiddleware)
+    app.include_router(api_v1_router)
+
+    @app.exception_handler(ApiError)
+    async def handle_api_error(_: Request, error: ApiError) -> JSONResponse:
+        return JSONResponse(
+            status_code=error.status_code,
+            headers=error.headers,
+            content={
+                "error": {
+                    "code": error.code,
+                    "message": error.message,
+                    "details": [],
+                    "request_id": current_request_id(),
+                }
+            },
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_error(_: Request, error: StarletteHTTPException) -> JSONResponse:
+        return JSONResponse(
+            status_code=error.status_code,
+            headers=error.headers,
+            content={
+                "error": {
+                    "code": f"HTTP_{error.status_code}",
+                    "message": "The request could not be processed.",
+                    "details": [],
+                    "request_id": current_request_id(),
+                }
+            },
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(_: Request, error: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "VALIDATION_ERROR",
+                    "message": "The request could not be processed.",
+                    "details": [],
+                    "request_id": current_request_id(),
+                }
+            },
+        )
 
     @app.get("/health", response_model=HealthResponse, tags=["health"])
     def health_check() -> HealthResponse:

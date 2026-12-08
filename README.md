@@ -30,6 +30,19 @@ docker-compose -f infra/docker/docker-compose.yml exec api uv run alembic upgrad
 Invoke-WebRequest -Uri http://localhost:8000/health/ready -UseBasicParsing
 ```
 
+Set `JWT_SIGNING_KEY` in `.env` to a private random value with at least 32 bytes.
+To create the first administrator, set the three `BOOTSTRAP_ADMIN_*` values in
+`.env`, then run this once after migrations:
+
+```powershell
+Set-Location backend
+uv run python -m app.auth.bootstrap_admin
+```
+
+The bootstrap command refuses to run after any user exists. Remove the bootstrap
+password from `.env` after the initial account is created. There is no public
+registration endpoint.
+
 ## Backend checks
 
 ```powershell
