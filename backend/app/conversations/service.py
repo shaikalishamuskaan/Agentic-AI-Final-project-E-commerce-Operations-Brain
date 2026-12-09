@@ -1,0 +1,202 @@
+"""Owner-scoped conversation persistence services."""
+
+from uuid import UUID
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.audit.service import record_audit_event
+from app.conversations.schemas import (
+    ConversationCreateRequest,
+    ConversationUpdateRequest,
+    MessageCreateRequest,
+)
+from app.core.exceptions import ApiError
+from app.database.models.core import Conversation, Message, User
+
+
+def _require_owned_conversation(
+    session: Session, actor: User, conversation_id: UUID
+) -> Conversation:
+    conversation = session.scalar(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.owner_id == actor.id,
+        )
+    )
+    if conversation is None:
+        raise ApiError(404, "RESOURCE_NOT_FOUND", "The requested conversation was not found.")
+    return conversation
+
+
+def _conversation_summary(session: Session, conversation: Conversation) -> dict[str, object]:
+    count = session.scalar(
+        select(func.count(Message.id)).where(Message.conversation_id == conversation.id)
+    )
+    return {
+        "id": conversation.id,
+        "title": conversation.title,
+        "created_at": conversation.created_at,
+        "updated_at": conversation.updated_at,
+        "message_count": int(count or 0),
+    }
+
+
+def create_conversation(
+    session: Session,
+    actor: User,
+    payload: ConversationCreateRequest,
+) -> dict[str, object]:
+    with session.begin():
+        conversation = Conversation(owner_id=actor.id, title=payload.title.strip())
+        session.add(conversation)
+        session.flush()
+        record_audit_event(
+            session,
+            actor_id=actor.id,
+            action="conversation.created",
+            resource_type="conversation",
+            resource_id=str(conversation.id),
+        )
+        result = _conversation_summary(session, conversation)
+    return result
+
+
+def list_conversations(
+    session: Session,
+    actor: User,
+    *,
+    limit: int,
+    offset: int,
+) -> dict[str, object]:
+    conversations = list(
+        session.scalars(
+            select(Conversation)
+            .where(Conversation.owner_id == actor.id)
+            .order_by(Conversation.updated_at.desc(), Conversation.id)
+            .limit(limit + 1)
+            .offset(offset)
+        )
+    )
+    has_more = len(conversations) > limit
+    conversations = conversations[:limit]
+    return {
+        "items": [_conversation_summary(session, item) for item in conversations],
+        "limit": limit,
+        "offset": offset,
+        "next_offset": offset + limit if has_more else None,
+    }
+
+
+def get_conversation(
+    session: Session,
+    actor: User,
+    conversation_id: UUID,
+) -> dict[str, object]:
+    conversation = _require_owned_conversation(session, actor, conversation_id)
+    return _conversation_summary(session, conversation)
+
+
+def rename_conversation(
+    session: Session,
+    actor: User,
+    conversation_id: UUID,
+    payload: ConversationUpdateRequest,
+) -> dict[str, object]:
+    with session.begin():
+        conversation = _require_owned_conversation(session, actor, conversation_id)
+        old_title = conversation.title
+        conversation.title = payload.title.strip()
+        session.flush()
+        record_audit_event(
+            session,
+            actor_id=actor.id,
+            action="conversation.renamed",
+            resource_type="conversation",
+            resource_id=str(conversation.id),
+            before_data={"title": old_title},
+            after_data={"title": conversation.title},
+        )
+        result = _conversation_summary(session, conversation)
+    return result
+
+
+def list_messages(
+    session: Session,
+    actor: User,
+    conversation_id: UUID,
+    *,
+    limit: int,
+    offset: int,
+) -> dict[str, object]:
+    _require_owned_conversation(session, actor, conversation_id)
+    messages = list(
+        session.scalars(
+            select(Message)
+            .where(Message.conversation_id == conversation_id)
+            .order_by(Message.created_at, Message.id)
+            .limit(limit + 1)
+            .offset(offset)
+        )
+    )
+    has_more = len(messages) > limit
+    messages = messages[:limit]
+    return {
+        "items": [
+            {
+                "id": message.id,
+                "role": message.role,
+                "content": message.content,
+                "metadata": message.message_metadata,
+                "created_at": message.created_at,
+            }
+            for message in messages
+        ],
+        "limit": limit,
+        "offset": offset,
+        "next_offset": offset + limit if has_more else None,
+        "investigation_workflow": "NOT_CONFIGURED",
+    }
+
+
+def add_user_message(
+    session: Session,
+    actor: User,
+    conversation_id: UUID,
+    payload: MessageCreateRequest,
+) -> dict[str, object]:
+    with session.begin():
+        conversation = _require_owned_conversation(session, actor, conversation_id)
+        message_metadata: dict[str, object] = {
+            "data_mode": payload.data_mode.value,
+            "simulation_run_id": str(payload.simulation_run_id)
+            if payload.simulation_run_id
+            else None,
+            "investigation_workflow": "NOT_CONFIGURED",
+        }
+        message = Message(
+            conversation_id=conversation.id,
+            role="USER",
+            content=payload.content.strip(),
+            message_metadata=message_metadata,
+        )
+        session.add(message)
+        session.flush()
+        record_audit_event(
+            session,
+            actor_id=actor.id,
+            action="conversation.message.saved",
+            resource_type="conversation",
+            resource_id=str(conversation.id),
+            metadata={"message_id": str(message.id), "data_mode": payload.data_mode.value},
+        )
+        conversation.updated_at = message.created_at
+        result = {
+            "id": message.id,
+            "role": message.role,
+            "content": message.content,
+            "metadata": message.message_metadata,
+            "created_at": message.created_at,
+            "investigation_workflow": "NOT_CONFIGURED",
+        }
+    return result
