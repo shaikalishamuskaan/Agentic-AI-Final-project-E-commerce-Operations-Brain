@@ -5,7 +5,13 @@ from uuid import uuid4
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from app.analytics.commerce import get_sales_summary
+from app.agents.contracts import InvestigationRequest
+from app.agents.tools import sales_findings, support_findings
+from app.analytics.commerce import (
+    get_product_category_summary,
+    get_sales_summary,
+    get_sales_trend,
+)
 from app.analytics.provenance import DataMode
 from app.core.time import business_date_utc_bounds, parse_source_local_datetime
 from app.database.base import Base
@@ -17,6 +23,7 @@ from app.database.models.commerce import (
     Order,
     OrderItem,
     Product,
+    Review,
     Seller,
 )
 
@@ -100,6 +107,7 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
                     ingestion_batch_id=batches[source.source_id].batch_id,
                     source_record_id=f"product-{index}",
                     record_origin="HISTORICAL",
+                    category_name_english="electronics" if index == 0 else "home_goods",
                 )
                 for index, source in enumerate([brl_source, usd_source])
             ]
@@ -163,12 +171,28 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
                 status="delivered",
                 purchase_at=datetime(2024, 1, 1, 12),
             ),
+            Order(
+                id=uuid4(),
+                dataset_source_id=brl_source.source_id,
+                dataset_version_id=versions[brl_source.source_id].id,
+                ingestion_batch_id=batches[brl_source.source_id].batch_id,
+                source_record_id="brl-feb-delivered",
+                record_origin="HISTORICAL",
+                customer_id=customer_ids[0],
+                status="delivered",
+                purchase_at=datetime(2024, 2, 1, 12),
+            ),
         ]
         session.add_all(orders)
         session.flush()
 
         for index, (order, source) in enumerate(
-            [(orders[0], brl_source), (orders[2], brl_source), (orders[3], usd_source)]
+            [
+                (orders[0], brl_source),
+                (orders[2], brl_source),
+                (orders[3], usd_source),
+                (orders[4], brl_source),
+            ]
         ):
             source_index = 1 if source is usd_source else 0
             session.add(
@@ -191,11 +215,51 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
                     source_item_number=1,
                     price=Decimal("5.00")
                     if order.record_origin == "SIMULATED"
-                    else Decimal("10.00" if source.currency == "BRL" else "7.00"),
+                    else Decimal(
+                        "20.00"
+                        if order.source_record_id == "brl-feb-delivered"
+                        else "10.00"
+                        if source.currency == "BRL"
+                        else "7.00"
+                    ),
                     freight_value=Decimal("2.00"),
                     currency=source.currency,
                 )
             )
+        session.flush()
+
+        orders[0].delivered_customer_at = datetime(2024, 1, 3)
+        orders[0].estimated_delivery_at = datetime(2024, 1, 3)
+        orders[4].delivered_customer_at = datetime(2024, 2, 5)
+        orders[4].estimated_delivery_at = datetime(2024, 2, 4)
+        session.add_all(
+            [
+                Review(
+                    id=uuid4(),
+                    dataset_source_id=brl_source.source_id,
+                    dataset_version_id=versions[brl_source.source_id].id,
+                    ingestion_batch_id=batches[brl_source.source_id].batch_id,
+                    source_record_id="review-on-time",
+                    record_origin="HISTORICAL",
+                    order_id=orders[0].id,
+                    source_order_id=orders[0].source_record_id,
+                    review_score=5,
+                    review_creation_at=datetime(2024, 1, 4),
+                ),
+                Review(
+                    id=uuid4(),
+                    dataset_source_id=brl_source.source_id,
+                    dataset_version_id=versions[brl_source.source_id].id,
+                    ingestion_batch_id=batches[brl_source.source_id].batch_id,
+                    source_record_id="review-late",
+                    record_origin="HISTORICAL",
+                    order_id=orders[4].id,
+                    source_order_id=orders[4].source_record_id,
+                    review_score=2,
+                    review_creation_at=datetime(2024, 2, 6),
+                ),
+            ]
+        )
         session.flush()
 
         start = datetime(2024, 1, 1)
@@ -229,6 +293,63 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
         assert brl_combined.total_orders == 3
         assert brl_combined.delivered_item_gmv == Decimal("15.00")
         assert brl_combined.average_order_value == Decimal("7.5")
+
+        full_period_start = datetime(2024, 1, 1)
+        full_period_end = datetime(2024, 3, 1)
+        trend = get_sales_trend(session, full_period_start, full_period_end, currency="BRL")
+        assert [(row.month.isoformat(), row.delivered_item_gmv) for row in trend] == [
+            ("2024-01-01", Decimal("10.00")),
+            ("2024-02-01", Decimal("20.00")),
+        ]
+        categories = get_product_category_summary(
+            session, full_period_start, full_period_end, currency="BRL"
+        )
+        assert [(row.category, row.delivered_item_gmv) for row in categories] == [
+            ("electronics", Decimal("30.00")),
+        ]
+
+        sales = sales_findings(
+            session,
+            InvestigationRequest(
+                question="How did sales change and which product categories contributed?",
+                start_date="2024-01-01",
+                end_date_exclusive="2024-03-01",
+            ),
+        )
+        trend_finding = next(item for item in sales if item.finding_id.startswith("sales-trend"))
+        category_finding = next(
+            item for item in sales if item.finding_id.startswith("sales-categories")
+        )
+        assert "(+100.00%)" in trend_finding.statement
+        assert "electronics" in category_finding.statement
+        assert all(evidence.source_provenance for evidence in category_finding.evidence)
+
+        support = support_findings(
+            session,
+            InvestigationRequest(
+                question="Which product categories have the highest customer dissatisfaction?",
+                start_date="2024-01-01",
+                end_date_exclusive="2024-03-01",
+            ),
+        )
+        category_reviews = next(
+            item for item in support if item.finding_id.startswith("support-review-categories")
+        )
+        delivery_reviews = next(
+            item
+            for item in support
+            if item.finding_id.startswith("support-delivery-review-comparison")
+        )
+        assert "electronics" in category_reviews.statement
+        assert {metric.metric_name for metric in category_reviews.metrics} == {
+            "review_count",
+            "average_review_score",
+            "low_review_count",
+            "low_review_share_pct",
+        }
+        assert "on_time_or_early: 1 reviews, average 5.00/5" in delivery_reviews.statement
+        assert "late: 1 reviews, average 2.00/5" in delivery_reviews.statement
+        assert delivery_reviews.metrics
     engine.dispose()
 
 
