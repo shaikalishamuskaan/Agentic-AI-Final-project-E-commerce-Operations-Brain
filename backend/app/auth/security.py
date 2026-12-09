@@ -7,6 +7,9 @@ from uuid import UUID, uuid4
 
 import bcrypt
 import jwt
+from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey, RSAPublicKey
 from pydantic import SecretStr
 
 from app.config import Settings
@@ -49,10 +52,28 @@ def require_jwt_keys(settings: Settings) -> tuple[str, str]:
     public_key: SecretStr | None = settings.jwt_public_key
     if private_key is None or public_key is None:
         raise TokenConfigurationError("JWT private and public keys are not configured.")
-    return (
+    private_pem, public_pem = (
         private_key.get_secret_value().replace("\\n", "\n"),
         public_key.get_secret_value().replace("\\n", "\n"),
     )
+    try:
+        parsed_private = serialization.load_pem_private_key(private_pem.encode(), password=None)
+        parsed_public = serialization.load_pem_public_key(public_pem.encode())
+    except (TypeError, ValueError, UnsupportedAlgorithm) as error:
+        raise TokenConfigurationError("JWT keys must be valid unencrypted PEM keys.") from error
+    if not isinstance(parsed_private, RSAPrivateKey) or not isinstance(parsed_public, RSAPublicKey):
+        raise TokenConfigurationError("JWT keys must use RSA for RS256.")
+    actual_public_pem = parsed_private.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    configured_public_pem = parsed_public.public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    if actual_public_pem != configured_public_pem:
+        raise TokenConfigurationError("JWT private and public keys do not match.")
+    return private_pem, public_pem
 
 
 def create_access_token(user_id: UUID, role: str, settings: Settings) -> tuple[str, datetime]:

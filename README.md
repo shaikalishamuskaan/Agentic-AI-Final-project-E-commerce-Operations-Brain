@@ -17,7 +17,7 @@ Copy `.env.example` to `.env` and replace its local placeholders. From the
 repository root, run:
 
 ```powershell
-docker-compose -f infra/docker/docker-compose.yml up --build -d
+docker-compose --env-file .env -f infra/docker/docker-compose.yml up --build -d
 ```
 
 The API health endpoint is `http://localhost:8000/health`; the Vite frontend is
@@ -26,7 +26,7 @@ at `http://localhost:5173`.
 After the services are running, apply application-owned database migrations:
 
 ```powershell
-docker-compose -f infra/docker/docker-compose.yml exec api uv run alembic upgrade head
+docker-compose --env-file .env -f infra/docker/docker-compose.yml exec api uv run alembic upgrade head
 Invoke-WebRequest -Uri http://localhost:8000/health/ready -UseBasicParsing
 ```
 
@@ -88,6 +88,39 @@ Olist has no reliable inventory, campaign, or support history, so those domains
 remain unsupported. Olist use is restricted to non-commercial activity under
 its recorded license.
 
+## Isolated simulations
+
+Simulation APIs are limited to `ADMIN` and `OPS_MANAGER` users. Create a
+versioned scenario with `POST /api/v1/simulations/scenarios`, then start a run
+with `POST /api/v1/simulations/runs` using its `scenario_id` and an integer
+`seed`. Scenario configuration accepts a business start date, 1–90 day range,
+currency, synthetic products and campaigns, and support ticket volume. Each run
+stores separate events with `SIMULATED` origin, scenario/version, seed, run ID,
+and generator version. Repeating the same scenario version and seed reproduces
+the same structured events in a separate run; generated events never update
+historical commerce rows.
+
+Support tickets use deterministic template narratives by default. Optional
+Groq enrichment is available through the run event narrative endpoint; set
+`GROQ_API_KEY` and `GROQ_MODEL` in the backend environment to enable it. Only
+controlled synthetic category and priority values are sent to Groq. Provider,
+model, and prompt version are stored with the generated narrative.
+
+To apply the additive simulation schema and rebuild the API container:
+
+```powershell
+docker-compose --env-file .env -f infra/docker/docker-compose.yml run --rm api uv run alembic upgrade head
+docker-compose --env-file .env -f infra/docker/docker-compose.yml up --build -d api
+```
+
+After logging in, create a scenario and run using the authenticated
+`/api/v1/simulations/scenarios` and `/api/v1/simulations/runs` endpoints. Read
+paginated run events from `/api/v1/simulations/runs/{run_id}/events`; pass
+`event_type=support.ticket` to find support tickets for optional narrative
+enrichment. Scenario version rows are immutable; make a new version when
+changing the configuration. Run event records are stored separately from
+historical commerce tables.
+
 ## Frontend checks
 
 ```powershell
@@ -96,5 +129,5 @@ npm ci
 npm run build
 ```
 
-The API and UI are intentionally small at this phase. Business functionality
-will be added only in its corresponding approved roadmap phase.
+The API and UI remain intentionally compact; the simulation API is available
+for controlled development and evaluation before the dashboard phase.

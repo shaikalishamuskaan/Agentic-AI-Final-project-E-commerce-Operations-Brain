@@ -4,9 +4,12 @@ from datetime import UTC, datetime, timedelta
 import httpx
 import jwt
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.auth.service import authenticate
+from app.config import Settings
 from app.core.exceptions import ApiError
 from app.core.permissions import require_owner
 from app.database.models import User
@@ -226,3 +229,24 @@ def test_owner_policy_hides_another_users_private_resource(auth_context) -> None
     with pytest.raises(ApiError) as error:
         require_owner(auth_context.analyst_id, auth_context.admin_id)
     assert error.value.status_code == 404
+
+
+def test_missing_jwt_environment_values_return_safe_configuration_error(auth_context) -> None:
+    settings = Settings(_env_file=None, jwt_private_key="", jwt_public_key="")
+    assert settings.jwt_private_key is None
+    assert settings.jwt_public_key is None
+
+    with pytest.raises(ApiError) as error:
+        authenticate(None, settings, "nobody@example.test", "invalid")
+    assert error.value.status_code == 503
+    assert error.value.code == "AUTH_NOT_CONFIGURED"
+
+
+def test_invalid_jwt_key_pair_is_rejected_before_login(auth_context) -> None:
+    settings = auth_context.app.state.settings.model_copy(
+        update={"jwt_public_key": SecretStr("not a PEM key")}
+    )
+    with pytest.raises(ApiError) as error:
+        authenticate(None, settings, "admin@example.test", "unused")
+    assert error.value.status_code == 503
+    assert error.value.code == "AUTH_NOT_CONFIGURED"

@@ -15,6 +15,12 @@ from app.database.models.commerce import (
 )
 from app.database.models.core import Conversation, Investigation, Message, User
 from app.database.models.security import AuditEvent, RefreshToken
+from app.database.models.simulation import (
+    SimulationActionResult,
+    SimulationEvent,
+    SimulationRun,
+    SimulationScenario,
+)
 
 __all__ = [
     "AuditEvent",
@@ -32,6 +38,10 @@ __all__ = [
     "RefreshToken",
     "Review",
     "Seller",
+    "SimulationActionResult",
+    "SimulationEvent",
+    "SimulationRun",
+    "SimulationScenario",
     "SourceEntityMap",
     "User",
 ]
