@@ -71,8 +71,22 @@ uv run python -m app.ingestion.cli stage olist-brazilian-ecommerce `
 
 The adapter preserves a checksum-verified raw copy, writes a profile and
 idempotent batch manifest, stages valid rows, and quarantines rows missing
-required source fields. It does not publish canonical business records.
-Olist use is restricted to non-commercial activity under its recorded license.
+required source fields. After staging and reviewing all eight selected files,
+apply the database migration and load canonical records:
+
+```powershell
+Set-Location backend
+uv run alembic upgrade head
+uv run python -m app.ingestion.cli load-olist
+```
+
+The canonical adapter keeps Olist timestamps as naive source-local values
+because the source does not specify a timezone. Its sales summary groups by
+source and currency, counts all order statuses, and calculates GMV from item
+prices on delivered orders only; freight is excluded. Olist values remain BRL.
+Olist has no reliable inventory, campaign, or support history, so those domains
+remain unsupported. Olist use is restricted to non-commercial activity under
+its recorded license.
 
 ## Frontend checks
 

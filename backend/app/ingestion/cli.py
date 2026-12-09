@@ -17,6 +17,9 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("catalog", help="List reviewed dataset candidates and license status")
     commands.add_parser("review-olist", help="Check registered Olist source-key relationships")
+    commands.add_parser(
+        "load-olist", help="Load the reviewed Olist batches into canonical commerce tables"
+    )
     stage_parser = commands.add_parser("stage", help="Profile and stage one CSV source file")
     stage_parser.add_argument("source_id")
     stage_parser.add_argument("file", type=Path)
@@ -66,6 +69,27 @@ def main() -> int:
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(json.dumps(report, indent=2))
+        return 0
+
+    if args.command == "load-olist":
+        from app.config import get_settings
+        from app.database.session import create_database_engine, create_session_factory
+        from app.ingestion.olist_loader import load_olist_dataset
+
+        engine = create_database_engine(get_settings().database_url)
+        session_factory = create_session_factory(engine)
+        try:
+            with session_factory() as session:
+                result = load_olist_dataset(
+                    session,
+                    catalog,
+                    REPOSITORY_ROOT / "data",
+                )
+        except (OSError, ValueError, KeyError) as error:
+            parser.error(str(error))
+        finally:
+            engine.dispose()
+        print(json.dumps(result, indent=2, default=str))
         return 0
 
     try:

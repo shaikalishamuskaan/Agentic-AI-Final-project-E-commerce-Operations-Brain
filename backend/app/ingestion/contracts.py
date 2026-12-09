@@ -24,6 +24,7 @@ class DatasetSource(BaseModel):
     domain: list[str]
     geography: str
     currency: str | None = None
+    source_timezone: str | None = None
     date_coverage: str | None = None
     expected_files: list[str] = Field(default_factory=list)
     required_columns: list[str] = Field(default_factory=list)

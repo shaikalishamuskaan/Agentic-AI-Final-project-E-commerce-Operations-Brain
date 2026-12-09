@@ -15,6 +15,7 @@
       "domain": ["commerce", "orders", "payments", "reviews", "products", "sellers"],
       "geography": "Brazil",
       "currency": "BRL",
+      "source_timezone": "UNSPECIFIED",
       "date_coverage": "Order purchase timestamps profiled from 2016-09-04 through 2018-10-17 (this downloaded copy)",
       "expected_files": [
         "olist_orders_dataset.csv",
@@ -42,6 +43,7 @@
       "notes": [
         "Download through the publisher's Kaggle page; this repository does not redistribute the data or credentials.",
         "The source describes Brazil and BRL. It is not Indian company history and has no reliable inventory, campaign, or support history.",
+        "Naive source timestamps have no timezone in the source schema. Preserve them as source wall-clock values and do not convert to UTC or Asia/Kolkata.",
         "The source archive also contains geolocation coordinates. That file is deliberately excluded from staging pending a data-minimization review.",
         "Retrieval date, exact source version, file hashes, row counts, and schema fingerprints are recorded locally when files are staged."
       ]
