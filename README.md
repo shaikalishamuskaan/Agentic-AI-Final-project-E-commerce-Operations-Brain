@@ -154,5 +154,35 @@ HttpOnly refresh cookie, and sends API requests through the Vite `/api` proxy.
 To activate the source mounts on an existing Docker Compose deployment, run:
 
 ```powershell
-docker-compose --env-file .env -f infra/docker/docker-compose.yml up -d --no-build --force-recreate api frontend
+docker-compose --env-file .env -f infra/docker/docker-compose.yml up --build -d --force-recreate api frontend
 ```
+
+## Phase 8 investigation graph
+
+`POST /api/v1/investigations/analyze` runs the LangGraph investigation graph
+synchronously and returns a typed, evidence-bearing report. It is a development
+and evaluation endpoint: the report is not persisted, and it does not start a
+durable workflow. Historical questions may omit dates to use detected source
+coverage. Simulated or combined questions must include a run ID; run ownership
+is checked by the API.
+
+Example simulated request (send the access token from `/api/v1/auth/login` as a
+Bearer token):
+
+```json
+{
+  "question": "Did the sales decline coincide with inventory shortages or a paused campaign?",
+  "data_mode": "SIMULATED",
+  "simulation_run_id": "<run UUID>"
+}
+```
+
+The Supervisor uses deterministic domain cues as the routing authority; a
+configured Groq planner may help formulate investigation questions, but cannot
+add unrelated domains when explicit cues match. Specialist calculations still
+use read-only SQL/domain tools. Provider errors return an unavailable response;
+the graph does not invent a completed report. Tool evidence includes source
+version and ingestion batch for historical aggregates or run provenance for
+synthetic events. Olist reviews are reported as feedback signals, not support
+tickets; historical inventory and campaign findings remain unknown because
+those source domains are absent.
