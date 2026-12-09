@@ -1,0 +1,87 @@
+{
+  "mapping_version": "olist-candidate-v1",
+  "status": "PROFILED_PENDING_CANONICAL_MAPPING_REVIEW",
+  "source_id": "olist-brazilian-ecommerce",
+  "review_rule": "Source headers, key uniqueness, and declared relationships are profiled. Do not publish canonical rows until canonical transformations and the category translation gap are reviewed.",
+  "mappings": [
+    {
+      "source_file": "olist_orders_dataset.csv",
+      "source_entity": "order",
+      "candidate_canonical_entity": "orders",
+      "source_key": ["order_id"],
+      "candidate_relationships": {"customer_id": "customers.customer_id"},
+      "status": "PROFILED_PENDING_CANONICAL_MAPPING_REVIEW"
+    },
+    {
+      "source_file": "olist_customers_dataset.csv",
+      "source_entity": "customer record",
+      "candidate_canonical_entity": "customers",
+      "source_key": ["customer_unique_id"],
+      "preserve_source_keys": ["customer_id", "customer_unique_id"],
+      "status": "PROFILED_PENDING_CANONICAL_MAPPING_REVIEW",
+      "notes": ["customer_id is the order-level source key; customer_unique_id is the candidate cross-order customer key. Verify cardinality before mapping."]
+    },
+    {
+      "source_file": "olist_order_items_dataset.csv",
+      "source_entity": "order item",
+      "candidate_canonical_entity": "order_items",
+      "source_key": ["order_id", "order_item_id"],
+      "candidate_relationships": {"order_id": "orders.order_id", "product_id": "products.product_id", "seller_id": "sellers.seller_id"},
+      "status": "PROFILED_PENDING_CANONICAL_MAPPING_REVIEW"
+    },
+    {
+      "source_file": "olist_order_payments_dataset.csv",
+      "source_entity": "payment installment",
+      "candidate_canonical_entity": "payments",
+      "source_key": ["order_id", "payment_sequential"],
+      "candidate_relationships": {"order_id": "orders.order_id"},
+      "status": "PROFILED_PENDING_CANONICAL_MAPPING_REVIEW"
+    },
+    {
+      "source_file": "olist_order_reviews_dataset.csv",
+      "source_entity": "order review",
+      "candidate_canonical_entity": "reviews",
+      "source_key": ["review_id", "order_id"],
+      "candidate_relationships": {"order_id": "orders.order_id"},
+      "status": "PROFILED_PENDING_CANONICAL_MAPPING_REVIEW"
+    },
+    {
+      "source_file": "olist_products_dataset.csv",
+      "source_entity": "product",
+      "candidate_canonical_entity": "products",
+      "source_key": ["product_id"],
+      "status": "PROFILED_PENDING_CANONICAL_MAPPING_REVIEW"
+    },
+    {
+      "source_file": "olist_sellers_dataset.csv",
+      "source_entity": "seller",
+      "candidate_canonical_entity": "sellers",
+      "source_key": ["seller_id"],
+      "status": "PROFILED_PENDING_CANONICAL_MAPPING_REVIEW"
+    },
+    {
+      "source_file": "product_category_name_translation.csv",
+      "source_entity": "category translation",
+      "candidate_canonical_entity": "product category label",
+      "source_key": ["product_category_name"],
+      "candidate_relationships": {"product_category_name": "products.product_category_name"},
+      "status": "PROFILED_PENDING_CANONICAL_MAPPING_REVIEW"
+    }
+  ],
+  "excluded_pending_review": [
+    {
+      "source_file": "olist_geolocation_dataset.csv",
+      "reason": "Precise latitude/longitude is not required for initial commerce ingestion; review data minimization before use."
+    }
+  ],
+  "unsupported_domains": ["inventory snapshots and movements", "marketing campaigns", "support tickets", "product views"],
+  "relationship_checks": [
+    {"source_file": "olist_orders_dataset.csv", "source_column": "customer_id", "target_file": "olist_customers_dataset.csv", "target_column": "customer_id", "nullable": false},
+    {"source_file": "olist_order_items_dataset.csv", "source_column": "order_id", "target_file": "olist_orders_dataset.csv", "target_column": "order_id", "nullable": false},
+    {"source_file": "olist_order_items_dataset.csv", "source_column": "product_id", "target_file": "olist_products_dataset.csv", "target_column": "product_id", "nullable": false},
+    {"source_file": "olist_order_items_dataset.csv", "source_column": "seller_id", "target_file": "olist_sellers_dataset.csv", "target_column": "seller_id", "nullable": false},
+    {"source_file": "olist_order_payments_dataset.csv", "source_column": "order_id", "target_file": "olist_orders_dataset.csv", "target_column": "order_id", "nullable": false},
+    {"source_file": "olist_order_reviews_dataset.csv", "source_column": "order_id", "target_file": "olist_orders_dataset.csv", "target_column": "order_id", "nullable": false},
+    {"source_file": "olist_products_dataset.csv", "source_column": "product_category_name", "target_file": "product_category_name_translation.csv", "target_column": "product_category_name", "nullable": true}
+  ]
+}

@@ -52,6 +52,28 @@ uv run ruff check .
 uv run pytest
 ```
 
+## Dataset catalog and staging
+
+Review available source records and license restrictions from `backend`:
+
+```powershell
+uv run python -m app.ingestion.cli catalog
+```
+
+After downloading Olist through Kaggle and extracting it under
+`data/incoming/olist/`, stage an individual source CSV without changing the
+downloaded file. Olist is licensed for non-commercial use only:
+
+```powershell
+uv run python -m app.ingestion.cli stage olist-brazilian-ecommerce `
+  ..\data\incoming\olist\olist_orders_dataset.csv
+```
+
+The adapter preserves a checksum-verified raw copy, writes a profile and
+idempotent batch manifest, stages valid rows, and quarantines rows missing
+required source fields. It does not publish canonical business records.
+Olist use is restricted to non-commercial activity under its recorded license.
+
 ## Frontend checks
 
 ```powershell
