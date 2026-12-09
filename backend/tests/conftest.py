@@ -5,6 +5,8 @@ from uuid import UUID
 
 import pytest
 from alembic.config import Config
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
@@ -31,11 +33,26 @@ def auth_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Au
     alembic = Config(str(Path(__file__).parents[1] / "alembic.ini"))
     command.upgrade(alembic, "head")
 
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private_pem = private_key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode()
+    public_pem = (
+        private_key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode()
+    )
     settings = Settings(
         _env_file=None,
         app_env="test",
         database_url=database_url,
-        jwt_signing_key=SecretStr("phase-three-test-signing-key-0123456789abcdef"),
+        jwt_private_key=SecretStr(private_pem),
+        jwt_public_key=SecretStr(public_pem),
         auth_cookie_secure=False,
     )
     app = create_app(settings)

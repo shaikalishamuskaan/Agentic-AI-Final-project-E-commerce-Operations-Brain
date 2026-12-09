@@ -15,7 +15,7 @@ MAX_BCRYPT_PASSWORD_BYTES = 72
 
 
 class TokenConfigurationError(RuntimeError):
-    """Raised when a usable server-side signing secret is not configured."""
+    """Raised when usable JWT private and public keys are not configured."""
 
 
 def password_bytes(password: str) -> bytes:
@@ -44,15 +44,19 @@ def new_refresh_token() -> str:
     return secrets.token_urlsafe(48)
 
 
-def require_signing_key(settings: Settings) -> str:
-    secret: SecretStr | None = settings.jwt_signing_key
-    if secret is None or len(secret.get_secret_value().encode("utf-8")) < 32:
-        raise TokenConfigurationError("JWT signing key is not configured.")
-    return secret.get_secret_value()
+def require_jwt_keys(settings: Settings) -> tuple[str, str]:
+    private_key: SecretStr | None = settings.jwt_private_key
+    public_key: SecretStr | None = settings.jwt_public_key
+    if private_key is None or public_key is None:
+        raise TokenConfigurationError("JWT private and public keys are not configured.")
+    return (
+        private_key.get_secret_value().replace("\\n", "\n"),
+        public_key.get_secret_value().replace("\\n", "\n"),
+    )
 
 
 def create_access_token(user_id: UUID, role: str, settings: Settings) -> tuple[str, datetime]:
-    key = require_signing_key(settings)
+    private_key, _ = require_jwt_keys(settings)
     issued_at = datetime.now(UTC)
     expires_at = issued_at + timedelta(minutes=settings.access_token_minutes)
     claims = {
@@ -63,7 +67,7 @@ def create_access_token(user_id: UUID, role: str, settings: Settings) -> tuple[s
         "iat": issued_at,
         "exp": expires_at,
     }
-    token = jwt.encode(claims, key, algorithm=settings.jwt_algorithm)
+    token = jwt.encode(claims, private_key, algorithm="RS256")
     return token, expires_at
 
 
@@ -71,8 +75,8 @@ def decode_access_token(token: str, settings: Settings) -> dict[str, object] | N
     try:
         return jwt.decode(
             token,
-            require_signing_key(settings),
-            algorithms=[settings.jwt_algorithm],
+            require_jwt_keys(settings)[1],
+            algorithms=["RS256"],
             options={"require": ["sub", "jti", "type", "role", "iat", "exp"]},
         )
     except (TokenConfigurationError, jwt.InvalidTokenError, TypeError, ValueError):

@@ -30,7 +30,7 @@ docker-compose -f infra/docker/docker-compose.yml exec api uv run alembic upgrad
 Invoke-WebRequest -Uri http://localhost:8000/health/ready -UseBasicParsing
 ```
 
-Set `JWT_SIGNING_KEY` in `.env` to a private random value with at least 32 bytes.
+Configure `JWT_PRIVATE_KEY` and `JWT_PUBLIC_KEY` in `.env` with a matching RSA key pair in PEM format. Encode line breaks as `\n` in the environment values. The API signs access tokens with RS256. Keep the private key secret; only the API needs it. Refresh cookies use `HttpOnly`, `Secure` in non-local environments, and `SameSite=Strict`; this configuration intentionally does not use CSRF tokens.
 To create the first administrator, set the three `BOOTSTRAP_ADMIN_*` values in
 `.env`, then run this once after migrations:
 

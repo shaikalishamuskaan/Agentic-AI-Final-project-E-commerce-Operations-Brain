@@ -2,6 +2,7 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 
 import httpx
+import jwt
 import pytest
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -22,10 +23,9 @@ def test_login_refresh_reuse_and_logout(auth_context) -> None:
             )
             assert login.status_code == 200
             assert login.json()["token_type"] == "bearer"
+            assert jwt.get_unverified_header(login.json()["access_token"])["alg"] == "RS256"
             original_refresh = client.cookies.get("refresh_token")
-            csrf_token = client.cookies.get("csrf_token")
             assert original_refresh
-            assert csrf_token
             assert "httponly" in login.headers.get("set-cookie", "").lower()
 
             me = await client.get(
@@ -35,32 +35,19 @@ def test_login_refresh_reuse_and_logout(auth_context) -> None:
             assert me.status_code == 200
             assert me.json()["email"] == "admin@example.test"
 
-            missing_csrf = await client.post("/api/v1/auth/refresh")
-            assert missing_csrf.status_code == 403
-
-            rotated = await client.post(
-                "/api/v1/auth/refresh",
-                headers={"X-CSRF-Token": csrf_token},
-            )
+            rotated = await client.post("/api/v1/auth/refresh")
             assert rotated.status_code == 200
             replacement_refresh = client.cookies.get("refresh_token")
-            replacement_csrf = client.cookies.get("csrf_token")
             assert replacement_refresh and replacement_refresh != original_refresh
-            assert replacement_csrf and replacement_csrf != csrf_token
 
         replay_client = httpx.AsyncClient(transport=transport, base_url="http://test")
         replay_client.cookies.set("refresh_token", original_refresh, path="/api/v1/auth")
-        replay_client.cookies.set("csrf_token", replacement_csrf, path="/api/v1/auth")
         async with replay_client:
-            replay = await replay_client.post(
-                "/api/v1/auth/refresh",
-                headers={"X-CSRF-Token": replacement_csrf},
-            )
+            replay = await replay_client.post("/api/v1/auth/refresh")
             assert replay.status_code == 401
             replay_client.cookies.set("refresh_token", replacement_refresh, path="/api/v1/auth")
             replayed_replacement = await replay_client.post(
                 "/api/v1/auth/refresh",
-                headers={"X-CSRF-Token": replacement_csrf},
             )
             assert replayed_replacement.status_code == 401
 
@@ -92,25 +79,17 @@ def test_logout_revokes_refresh_session(auth_context) -> None:
                 json={"email": "admin@example.test", "password": "Admin test password"},
             )
             old_refresh = client.cookies.get("refresh_token")
-            csrf = client.cookies.get("csrf_token")
             logout = await client.post(
                 "/api/v1/auth/logout",
-                headers={
-                    "Authorization": f"Bearer {login.json()['access_token']}",
-                    "X-CSRF-Token": csrf or "",
-                },
+                headers={"Authorization": f"Bearer {login.json()['access_token']}"},
             )
             assert logout.status_code == 204
             assert "refresh_token" not in client.cookies
 
         refresh_client = httpx.AsyncClient(transport=transport, base_url="http://test")
         refresh_client.cookies.set("refresh_token", old_refresh or "", path="/api/v1/auth")
-        refresh_client.cookies.set("csrf_token", csrf or "", path="/api/v1/auth")
         async with refresh_client:
-            refresh = await refresh_client.post(
-                "/api/v1/auth/refresh",
-                headers={"X-CSRF-Token": csrf or ""},
-            )
+            refresh = await refresh_client.post("/api/v1/auth/refresh")
             assert refresh.status_code == 401
 
     asyncio.run(scenario())
@@ -213,16 +192,16 @@ def test_admin_user_management_rbac_and_audit_append_only(auth_context) -> None:
 
 
 def test_expired_refresh_session_is_rejected(auth_context) -> None:
-    async def scenario() -> tuple[str, str]:
+    async def scenario() -> str:
         transport = httpx.ASGITransport(app=auth_context.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             await client.post(
                 "/api/v1/auth/login",
                 json={"email": "admin@example.test", "password": "Admin test password"},
             )
-            return client.cookies["refresh_token"], client.cookies["csrf_token"]
+            return client.cookies["refresh_token"]
 
-    raw_refresh, csrf_token = asyncio.run(scenario())
+    raw_refresh = asyncio.run(scenario())
     session = auth_context.app.state.session_factory()
     try:
         refresh = session.scalar(select(RefreshToken).where(RefreshToken.token_hash.is_not(None)))
@@ -236,11 +215,7 @@ def test_expired_refresh_session_is_rejected(auth_context) -> None:
         transport = httpx.ASGITransport(app=auth_context.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             client.cookies.set("refresh_token", raw_refresh, path="/api/v1/auth")
-            client.cookies.set("csrf_token", csrf_token, path="/api/v1/auth")
-            return await client.post(
-                "/api/v1/auth/refresh",
-                headers={"X-CSRF-Token": csrf_token},
-            )
+            return await client.post("/api/v1/auth/refresh")
 
     response = asyncio.run(try_refresh())
     assert response.status_code == 401

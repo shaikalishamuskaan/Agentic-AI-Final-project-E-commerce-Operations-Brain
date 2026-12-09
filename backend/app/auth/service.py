@@ -1,6 +1,5 @@
 """Application services for login, refresh rotation and logout."""
 
-import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -14,7 +13,7 @@ from app.auth.security import (
     create_access_token,
     hash_refresh_token,
     new_refresh_token,
-    require_signing_key,
+    require_jwt_keys,
     verify_password,
 )
 from app.config import Settings
@@ -30,7 +29,6 @@ class IssuedTokens:
     access_token: str
     access_expires_at: datetime
     refresh_token: str
-    csrf_token: str
 
 
 def normalize_email(email: str) -> str:
@@ -39,7 +37,7 @@ def normalize_email(email: str) -> str:
 
 def _signing_key_or_error(settings: Settings) -> None:
     try:
-        require_signing_key(settings)
+        require_jwt_keys(settings)
     except TokenConfigurationError as error:
         raise ApiError(
             503,
@@ -81,7 +79,6 @@ def _issue_for_user(
         access_token=access_token,
         access_expires_at=expires_at,
         refresh_token=refresh_token,
-        csrf_token=secrets.token_urlsafe(32),
     )
 
 

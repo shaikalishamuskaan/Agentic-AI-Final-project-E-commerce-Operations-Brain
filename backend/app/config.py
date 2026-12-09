@@ -18,8 +18,9 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+psycopg://app_user:local-development-only@localhost:5432/ecommerce_ops"
     )
-    jwt_signing_key: SecretStr | None = None
-    jwt_algorithm: Literal["HS256"] = "HS256"
+    jwt_private_key: SecretStr | None = None
+    jwt_public_key: SecretStr | None = None
+    jwt_algorithm: Literal["RS256"] = "RS256"
     access_token_minutes: int = 15
     refresh_token_days: int = 7
     auth_cookie_secure: bool | None = None
