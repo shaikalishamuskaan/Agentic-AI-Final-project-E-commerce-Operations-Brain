@@ -129,5 +129,30 @@ npm ci
 npm run build
 ```
 
-The API and UI remain intentionally compact; the simulation API is available
-for controlled development and evaluation before the dashboard phase.
+The first authenticated operations workspace and historical dashboard are
+available. Investigation orchestration and AI-generated responses remain later
+phase work.
+
+## Phase 7 operations workspace
+
+The Vite application at `http://localhost:5173` provides these authenticated
+views:
+
+- **Overview** reads `GET /api/v1/dashboard/overview` and labels each source,
+  currency, date period, source timezone, business timezone, and metric version.
+  Historical sources and currencies remain separate; an empty dataset is shown
+  as `NO_DATA` instead of displaying fabricated values.
+- **Assistant** stores private, owner-scoped conversations and user messages.
+  Message history is available at `/api/v1/conversations/{id}/messages`. The
+  investigation workflow is not connected yet, so the UI identifies saved
+  messages as pending that later integration.
+- **Simulations** is visible to `ADMIN` and `OPS_MANAGER` roles; **Team access**
+  is visible only to `ADMIN`. The API continues to enforce these permissions.
+
+The frontend keeps access tokens in memory, restores sessions through the
+HttpOnly refresh cookie, and sends API requests through the Vite `/api` proxy.
+To activate the source mounts on an existing Docker Compose deployment, run:
+
+```powershell
+docker-compose --env-file .env -f infra/docker/docker-compose.yml up -d --no-build --force-recreate api frontend
+```
