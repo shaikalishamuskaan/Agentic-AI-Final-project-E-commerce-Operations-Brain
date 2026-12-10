@@ -96,7 +96,15 @@ def _route_initial(state: InvestigationState) -> list[Send] | str:
 def _specialist(domain: InvestigationDomain, operation: ToolOperation):
     def run(state: InvestigationState, runtime: GraphRuntime) -> dict[str, object]:
         with runtime.context.session_factory() as session:
-            findings = operation(session, state["request"])
+            if domain is InvestigationDomain.MEMORY:
+                findings = memory_findings(
+                    session,
+                    state["request"],
+                    runtime.context.actor,
+                    runtime.context.settings,
+                )
+            else:
+                findings = operation(session, state["request"])
         return {"findings": findings, "completed_domains": [domain]}
 
     return run
@@ -370,7 +378,7 @@ def _compiled_graph():
         InvestigationDomain.INVENTORY: inventory_findings,
         InvestigationDomain.MARKETING: marketing_findings,
         InvestigationDomain.SUPPORT: support_findings,
-        InvestigationDomain.MEMORY: lambda _session, _request: memory_findings(),
+        InvestigationDomain.MEMORY: lambda _session, _request: [],
     }
     for domain, operation in specialists.items():
         name = _node_for_domain(domain)

@@ -1077,15 +1077,37 @@ def support_findings(
     ]
 
 
-def memory_findings() -> list[Finding]:
-    return [
-        _unknown(
-            InvestigationDomain.MEMORY,
-            "incident-memory-not-configured",
-            "Historical incident memory is not configured yet.",
-            "Semantic incident retrieval is scheduled for Phase 9; no prior incident was inferred.",
+def memory_findings(
+    session: Session,
+    request: InvestigationRequest,
+    actor: User,
+    settings,
+) -> list[Finding]:
+    from app.memory.embeddings import EmbeddingModelError
+    from app.memory.retrieval import retrieve_similar_incidents
+
+    try:
+        return retrieve_similar_incidents(session, actor, request, settings)
+    except Exception as error:
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "incident_memory_unavailable", extra={"error_type": type(error).__name__}
         )
-    ]
+        limitation = (
+            "The local embedding model could not be used."
+            if isinstance(error, EmbeddingModelError)
+            else "The semantic memory index is unavailable; PostgreSQL incident records "
+            "remain intact."
+        )
+        return [
+            _unknown(
+                InvestigationDomain.MEMORY,
+                "incident-memory-unavailable",
+                "Semantic incident memory could not be queried for this investigation.",
+                limitation,
+            )
+        ]
 
 
 def general_findings() -> list[Finding]:
