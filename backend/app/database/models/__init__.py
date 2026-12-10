@@ -14,6 +14,7 @@ from app.database.models.commerce import (
     SourceEntityMap,
 )
 from app.database.models.core import Conversation, Investigation, Message, User
+from app.database.models.memory import Incident, IncidentLearningDocument, IncidentOutcome
 from app.database.models.security import AuditEvent, RefreshToken
 from app.database.models.simulation import (
     SimulationActionResult,
@@ -29,6 +30,9 @@ __all__ = [
     "DatasetSource",
     "DatasetVersion",
     "IngestionBatch",
+    "Incident",
+    "IncidentLearningDocument",
+    "IncidentOutcome",
     "Investigation",
     "Message",
     "Order",

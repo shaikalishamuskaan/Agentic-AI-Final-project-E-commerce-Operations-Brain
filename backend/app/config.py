@@ -29,6 +29,18 @@ class Settings(BaseSettings):
     bootstrap_admin_display_name: str | None = None
     groq_api_key: SecretStr | None = None
     groq_model: str | None = None
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: SecretStr | None = None
+    qdrant_collection: str = "incident_memory_v1"
+    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    embedding_dimension: int = 384
+
+    @field_validator("qdrant_api_key", mode="before")
+    @classmethod
+    def blank_optional_qdrant_key(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value.strip() if isinstance(value, str) else value
 
     @field_validator("groq_api_key", "groq_model", mode="before")
     @classmethod
