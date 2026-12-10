@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     qdrant_collection: str = "incident_memory_v1"
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
     embedding_dimension: int = 384
+    temporal_address: str = "localhost:7233"
+    temporal_namespace: str = "default"
+    temporal_task_queue: str = "ecommerce-investigations"
 
     @field_validator("qdrant_api_key", mode="before")
     @classmethod

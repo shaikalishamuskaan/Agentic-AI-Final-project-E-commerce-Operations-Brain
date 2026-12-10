@@ -14,6 +14,7 @@ from app.database.models.commerce import (
     SourceEntityMap,
 )
 from app.database.models.core import Conversation, Investigation, Message, User
+from app.database.models.investigation import AgentRun, InvestigationReport
 from app.database.models.memory import Incident, IncidentLearningDocument, IncidentOutcome
 from app.database.models.security import AuditEvent, RefreshToken
 from app.database.models.simulation import (
@@ -22,9 +23,11 @@ from app.database.models.simulation import (
     SimulationRun,
     SimulationScenario,
 )
+from app.database.models.workflow import OutboxEvent
 
 __all__ = [
     "AuditEvent",
+    "AgentRun",
     "Conversation",
     "Customer",
     "DatasetSource",
@@ -34,9 +37,11 @@ __all__ = [
     "IncidentLearningDocument",
     "IncidentOutcome",
     "Investigation",
+    "InvestigationReport",
     "Message",
     "Order",
     "OrderItem",
+    "OutboxEvent",
     "Payment",
     "Product",
     "RefreshToken",
