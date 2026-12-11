@@ -260,6 +260,16 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .run-domain-legend > span { display: flex; align-items: center; gap: 5px; }
 .legend-dot { width: 6px; height: 6px; border-radius: 50%; }
 .inventory-dot { background: #438edb; }.campaign-dot { background: #9778d7; }.support-dot { background: #dda749; }
+.action-form-card form { display: grid; }
+.action-payload { width: 100%; min-height: 190px; padding: 11px; border: 1px solid #e4eaee; border-radius: 6px; background: #fbfcfd; color: #455b6d; font: 10px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace; resize: vertical; }
+.action-proposal-list { display: grid; max-height: 590px; overflow: auto; }
+.action-proposal { padding: 13px 2px; border-bottom: 1px solid #edf1f3; }
+.action-proposal-heading { display: flex; align-items: center; justify-content: space-between; gap: 9px; color: #43586c; font-size: 10px; }
+.action-proposal > code { display: block; margin-top: 8px; overflow-wrap: anywhere; color: #8997a2; font-size: 8px; }
+.action-proposal pre { max-height: 145px; overflow: auto; padding: 9px; border-radius: 5px; background: #f6f8fa; color: #586d7e; font-size: 8px; line-height: 1.5; white-space: pre-wrap; }
+.action-proposal small { color: #8c9aa5; font-size: 8px; }
+.action-review-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.action-review-buttons .primary-button, .action-review-buttons .secondary-button { min-height: 30px; padding: 0 12px; font-size: 9px; }
 .users-card { padding-bottom: 5px; }
 .users-table-wrap { overflow: auto; }
 .users-table { width: 100%; border-collapse: collapse; text-align: left; }

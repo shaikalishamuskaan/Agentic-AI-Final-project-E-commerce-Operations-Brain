@@ -50,6 +50,7 @@ def test_investigation_api_persists_outbox_and_enforces_owner(auth_context) -> N
                 investigation = session.get(Investigation, investigation_id)
                 event = session.query(OutboxEvent).filter_by(aggregate_id=investigation_id).one()
                 assert investigation.status == "QUEUED"
+                assert investigation.request_id == created.headers["x-request-id"]
                 assert investigation.temporal_workflow_id == (
                     f"business-investigation:{investigation_id}"
                 )
@@ -202,3 +203,58 @@ def test_outbox_retries_temporal_outage_then_marks_permanent_failure(
         assert event.last_error == "ConnectionError"
         assert investigation.status == "FAILED"
         assert investigation.failure_category == "TEMPORAL_DISPATCH_FAILED"
+
+
+def test_action_outbox_starts_and_signals_versioned_workflow(
+    auth_context, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proposal_id = UUID(int=52)
+    with auth_context.app.state.session_factory.begin() as session:
+        session.add_all(
+            [
+                OutboxEvent(
+                    event_type="ACTION_APPROVAL_START",
+                    aggregate_id=proposal_id,
+                    payload={"proposal_id": str(proposal_id), "version": 3},
+                    dedupe_key=f"action-approval-start:{proposal_id}:v3",
+                ),
+                OutboxEvent(
+                    event_type="ACTION_DECISION",
+                    aggregate_id=proposal_id,
+                    payload={"proposal_id": str(proposal_id), "version": 3, "decision": "APPROVE"},
+                    dedupe_key=f"action-decision:{proposal_id}:v3",
+                ),
+            ]
+        )
+
+    started: list[tuple[str, list[object]]] = []
+    signaled: list[str] = []
+
+    class FakeHandle:
+        async def signal(self, _signal, decision: str) -> None:
+            signaled.append(decision)
+
+    class FakeClient:
+        async def start_workflow(self, _workflow, *, args, id, **_kwargs) -> None:
+            started.append((id, args))
+
+        def get_workflow_handle(self, workflow_id: str) -> FakeHandle:
+            assert workflow_id == f"action-approval:{proposal_id}:v3"
+            return FakeHandle()
+
+    async def connect(*_args, **_kwargs):
+        return FakeClient()
+
+    monkeypatch.setattr(outbox_dispatcher.Client, "connect", connect)
+    settings = auth_context.app.state.settings.model_copy(
+        update={"temporal_address": "unused:7233"}
+    )
+    factory = auth_context.app.state.session_factory
+    asyncio.run(outbox_dispatcher.dispatch_one(factory, settings))
+    asyncio.run(outbox_dispatcher.dispatch_one(factory, settings))
+
+    assert started == [(f"action-approval:{proposal_id}:v3", [str(proposal_id), 3])]
+    assert signaled == ["APPROVE"]
+    with factory() as session:
+        events = session.query(OutboxEvent).filter_by(aggregate_id=proposal_id).all()
+        assert all(event.delivery_status == "PUBLISHED" for event in events)

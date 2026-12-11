@@ -629,6 +629,144 @@ function SimulationsPage() {
   );
 }
 
+interface ActionProposalView {
+  id: string;
+  simulation_run_id: string;
+  action_type: string;
+  payload: Record<string, unknown>;
+  payload_hash: string;
+  version: number;
+  status: string;
+  proposed_by: string;
+  expires_at: string | null;
+}
+
+const actionTypes = [
+  "RESTOCK_PRODUCT",
+  "PAUSE_CAMPAIGN",
+  "UPDATE_REORDER_LEVEL",
+  "CREATE_SUPPORT_TICKET",
+  "APPLY_SIMULATED_DISCOUNT",
+];
+
+function ActionsPage({ user }: { user: CurrentUser }) {
+  const [runs, setRuns] = useState<SimulationRun[]>([]);
+  const [proposals, setProposals] = useState<ActionProposalView[]>([]);
+  const [runId, setRunId] = useState("");
+  const [actionType, setActionType] = useState(actionTypes[0]);
+  const [payloadText, setPayloadText] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    setError("");
+    try {
+      const [runRows, proposalRows] = await Promise.all([
+        apiRequest<SimulationRun[]>("/simulations/runs"),
+        apiRequest<ActionProposalView[]>("/action-proposals"),
+      ]);
+      setRuns(runRows.filter((run) => run.status === "COMPLETED"));
+      setRunId((current) => current || runRows.find((run) => run.status === "COMPLETED")?.id || "");
+      setProposals(proposalRows);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Action proposals could not be loaded.");
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const createProposal = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!runId) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const actionPayload = JSON.parse(payloadText) as Record<string, unknown>;
+      if (actionPayload.simulation_run_id !== runId) {
+        throw new Error("The JSON simulation_run_id must match the selected run.");
+      }
+      const proposal = await apiRequest<ActionProposalView>("/action-proposals", {
+        method: "POST",
+        body: JSON.stringify({ action_type: actionType, payload: actionPayload }),
+      });
+      const submitted = await apiRequest<ActionProposalView>(`/action-proposals/${proposal.id}/submit`, { method: "POST" });
+      setNotice("Proposal submitted for approval. Execution will only write to this simulation run.");
+      setPayloadText("");
+      setProposals((items) => [submitted, ...items]);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The action proposal could not be submitted.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const decide = async (item: ActionProposalView, decision: "approve" | "reject") => {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await apiRequest<ActionProposalView>(`/action-proposals/${item.id}/${decision}`, {
+        method: "POST",
+        body: JSON.stringify({ version: item.version, payload_hash: item.payload_hash }),
+      });
+      setProposals((items) => items.map((candidate) => candidate.id === result.id ? result : candidate));
+      setNotice(decision === "approve" ? "Approved. Temporal will execute the registered simulated adapter." : "Proposal rejected.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The decision could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const canReview = (item: ActionProposalView) => item.status === "PENDING_APPROVAL" && item.proposed_by !== user.id;
+
+  return (
+    <>
+      <PageHeading eyebrow="SIMULATED ACTIONS" title="Propose a controlled operation." description="Every action targets a completed simulation run, requires a separate approver, and is recorded in the audit trail." action={<span className="data-badge simulated-badge">SIMULATED ONLY</span>} />
+      {error && <div className="inline-error page-error">{error}</div>}
+      {notice && <div className="notice-bar page-notice"><span>✓</span>{notice}</div>}
+      <div className="simulation-grid">
+        <section className="surface-card action-form-card">
+          <div className="section-title"><div><span className="eyebrow">NEW PROPOSAL</span><h2>Action details</h2></div></div>
+          {runs.length === 0 ? <div className="runs-empty">Create a completed simulation run before proposing an action.</div> : (
+            <form onSubmit={(event) => void createProposal(event)}>
+              <label className="field-label" htmlFor="action-run">Completed simulation run</label>
+              <select id="action-run" className="form-select" value={runId} onChange={(event) => setRunId(event.target.value)}>
+                {runs.map((run) => <option key={run.id} value={run.id}>{run.scenario_version} · seed {run.seed} · {run.id}</option>)}
+              </select>
+              <label className="field-label" htmlFor="action-type">Allowlisted action type</label>
+              <select id="action-type" className="form-select" value={actionType} onChange={(event) => setActionType(event.target.value)}>
+                {actionTypes.map((type) => <option key={type}>{type}</option>)}
+              </select>
+              <label className="field-label" htmlFor="action-payload">Typed action payload (JSON)</label>
+              <textarea id="action-payload" className="action-payload" value={payloadText} onChange={(event) => setPayloadText(event.target.value)} placeholder={`Include simulation_run_id: "${runId || "<selected run>"}", reason, and the fields required for ${actionType}.`} rows={11} required />
+              <p className="scenario-description">The payload is versioned and hashed. Reviewers approve that exact version and hash; changing it requires a new approval.</p>
+              <button className="primary-button run-button" disabled={busy || !runId || !payloadText.trim()}>{busy ? "Submitting…" : "Submit for approval"}<span>→</span></button>
+            </form>
+          )}
+        </section>
+        <section className="surface-card run-card">
+          <div className="section-title"><div><span className="eyebrow">APPROVAL QUEUE</span><h2>Action proposals</h2></div><button className="icon-button" onClick={() => void load()} aria-label="Refresh proposals">↻</button></div>
+          {proposals.length === 0 ? <div className="runs-empty">No proposals yet. Submitted actions appear here for review.</div> : (
+            <div className="action-proposal-list">
+              {proposals.map((item) => (
+                <article className="action-proposal" key={item.id}>
+                  <div className="action-proposal-heading"><strong>{item.action_type.replaceAll("_", " ")}</strong><span className={`data-badge ${item.status === "PENDING_APPROVAL" ? "historical-badge" : "simulated-badge"}`}>{item.status}</span></div>
+                  <code>Run {item.simulation_run_id}</code>
+                  <pre>{JSON.stringify(item.payload, null, 2)}</pre>
+                  <small>Version {item.version} · SHA-256 {item.payload_hash.slice(0, 12)}…</small>
+                  {canReview(item) && <div className="action-review-buttons"><button className="secondary-button" disabled={busy} onClick={() => void decide(item, "reject")}>Reject</button><button className="primary-button" disabled={busy} onClick={() => void decide(item, "approve")}>Approve</button></div>}
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </>
+  );
+}
+
 function UsersPage() {
   const [users, setUsers] = useState<CurrentUser[]>([]);
   const [error, setError] = useState("");

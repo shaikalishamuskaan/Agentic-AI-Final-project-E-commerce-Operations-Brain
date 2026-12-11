@@ -10,11 +10,12 @@ from temporalio.worker import Worker
 with workflow.unsafe.imports_passed_through():
     from app.config import get_settings
     from app.database.session import create_database_engine, create_session_factory
+    from app.workflows.actions import ActionActivities, ActionApprovalWorkflow
     from app.workflows.investigations import BusinessInvestigationWorkflow, InvestigationActivities
     from app.workflows.outbox_dispatcher import dispatch_forever
 
 
-async def run_worker_forever(settings, activities) -> None:
+async def run_worker_forever(settings, activities, action_activities) -> None:
     while True:
         try:
             client = await Client.connect(
@@ -24,13 +25,16 @@ async def run_worker_forever(settings, activities) -> None:
             worker = Worker(
                 client,
                 task_queue=settings.temporal_task_queue,
-                workflows=[BusinessInvestigationWorkflow],
+                workflows=[BusinessInvestigationWorkflow, ActionApprovalWorkflow],
                 activities=[
                     activities.load_and_validate,
                     activities.run_graph,
                     activities.persist_agent_runs,
                     activities.persist_report,
                     activities.mark_failed,
+                    action_activities.execute_action,
+                    action_activities.expire_action,
+                    action_activities.fail_action,
                 ],
             )
             await worker.run()
@@ -50,9 +54,10 @@ async def main() -> None:
     engine = create_database_engine(settings.database_url)
     session_factory = create_session_factory(engine)
     activities = InvestigationActivities(session_factory, settings)
+    action_activities = ActionActivities(session_factory)
     try:
         await asyncio.gather(
-            run_worker_forever(settings, activities),
+            run_worker_forever(settings, activities, action_activities),
             dispatch_forever(session_factory, settings),
         )
     finally:
