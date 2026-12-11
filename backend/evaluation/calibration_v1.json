@@ -1,0 +1,20 @@
+{
+  "dataset_version": "operations-investigations-v1",
+  "status": "REVIEW_REQUIRED",
+  "review_note": "Candidate thresholds only. Review a representative set of human-scored outputs before treating judge scores as calibrated or gating releases.",
+  "candidate_thresholds": {
+    "answer_relevancy": 0.7,
+    "faithfulness": 0.8,
+    "contextual_relevancy": 0.7,
+    "business_correctness": 0.8,
+    "evidence_grounding": 0.8,
+    "investigation_completeness": 0.7,
+    "root_cause_identification": 0.8
+  },
+  "required_review": [
+    "Collect outputs for the versioned cases from a fixed application build and data snapshot.",
+    "Have a domain reviewer score correctness, evidence support, completeness, and action safety.",
+    "Compare each judge metric against the reviewed labels and revise thresholds with recorded rationale.",
+    "Record reviewer, review date, evaluated build, and dataset version before changing status to CALIBRATED."
+  ]
+}
