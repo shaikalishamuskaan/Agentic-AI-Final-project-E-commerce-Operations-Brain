@@ -1,5 +1,6 @@
 """LangGraph orchestration for bounded, evidence-first investigations."""
 
+import logging
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import cast
@@ -36,7 +37,10 @@ from app.agents.tools import (
     support_findings,
     validate_run_access,
 )
+from app.agents.tracing import investigation_trace_context, investigation_trace_metadata
 from app.core.time import BUSINESS_TIMEZONE_NAME
+
+logger = logging.getLogger(__name__)
 
 
 class InvestigationValidationError(ValueError):
@@ -419,6 +423,9 @@ def invoke_investigation(
     actor,
     settings,
     investigation_id: UUID | None = None,
+    request_id: str | None = None,
+    conversation_id: UUID | None = None,
+    workflow_id: str | None = None,
 ) -> InvestigationReport:
     """Run one investigation graph without persisting reports or changing business data."""
     state: InvestigationState = {
@@ -429,14 +436,23 @@ def invoke_investigation(
         "reflection_cycles": 0,
         "status": "RUNNING",
     }
-    result = _compiled_graph().invoke(
-        state,
-        context=InvestigationContext(
-            session_factory=session_factory,
-            actor=actor,
-            settings=settings,
-        ),
+    metadata = investigation_trace_metadata(
+        request_id=request_id,
+        conversation_id=conversation_id,
+        investigation_id=state["investigation_id"],
+        workflow_id=workflow_id,
+        data_mode=request.data_mode.value,
+        model_id=settings.groq_model,
     )
+    with investigation_trace_context(settings, metadata=metadata):
+        result = _compiled_graph().invoke(
+            state,
+            context=InvestigationContext(
+                session_factory=session_factory,
+                actor=actor,
+                settings=settings,
+            ),
+        )
     report = result.get("report")
     if not isinstance(report, InvestigationReport):
         return InvestigationReport.model_validate(report)

@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     bootstrap_admin_display_name: str | None = None
     groq_api_key: SecretStr | None = None
     groq_model: str | None = None
+    langsmith_tracing: bool = False
+    langsmith_api_key: SecretStr | None = None
+    langsmith_project: str = "ai-ecommerce-operations-brain"
+    langsmith_endpoint: str | None = None
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: SecretStr | None = None
     qdrant_collection: str = "incident_memory_v1"
@@ -45,14 +49,14 @@ class Settings(BaseSettings):
             return None
         return value.strip() if isinstance(value, str) else value
 
-    @field_validator("groq_api_key", "groq_model", mode="before")
+    @field_validator("groq_api_key", "groq_model", "langsmith_endpoint", mode="before")
     @classmethod
     def blank_optional_groq_settings(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value.strip() if isinstance(value, str) else value
 
-    @field_validator("jwt_private_key", "jwt_public_key", mode="before")
+    @field_validator("jwt_private_key", "jwt_public_key", "langsmith_api_key", mode="before")
     @classmethod
     def blank_optional_jwt_keys(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():

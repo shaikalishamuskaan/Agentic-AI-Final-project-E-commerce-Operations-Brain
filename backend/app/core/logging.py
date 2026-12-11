@@ -6,7 +6,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
-from app.core.request_context import current_request_id
+from app.core.request_context import current_request_id, current_user_id
 
 
 class JsonFormatter(logging.Formatter):
@@ -17,8 +17,21 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
             "request_id": current_request_id(),
+            "user_id": current_user_id(),
         }
-        for field in ("http_method", "http_path", "http_status", "duration_ms"):
+        for field in (
+            "http_method",
+            "http_path",
+            "http_status",
+            "duration_ms",
+            "event_id",
+            "error_category",
+            "workflow_id",
+            "investigation_id",
+            "proposal_id",
+            "resource_type",
+            "resource_id",
+        ):
             if hasattr(record, field):
                 payload[field] = getattr(record, field)
         return json.dumps(payload, separators=(",", ":"), ensure_ascii=True)

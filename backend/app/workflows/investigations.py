@@ -128,6 +128,9 @@ class InvestigationActivities:
                 start_date=self._business_date(record.period_start, BUSINESS_TIMEZONE),
                 end_date_exclusive=self._business_date(record.period_end, BUSINESS_TIMEZONE),
             )
+            request_id = record.request_id
+            conversation_id = record.conversation_id
+            workflow_id = record.temporal_workflow_id
             record.status = "RUNNING"
             record.failure_category = None
             if record.started_at is None:
@@ -168,6 +171,9 @@ class InvestigationActivities:
                 actor=actor,
                 settings=self.settings,
                 investigation_id=UUID(investigation_id),
+                request_id=request_id,
+                conversation_id=conversation_id,
+                workflow_id=workflow_id,
             )
         except InvestigationValidationError as error:
             raise ApplicationError(

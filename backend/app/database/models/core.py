@@ -127,6 +127,7 @@ class Investigation(Base):
     query: Mapped[str] = mapped_column(Text, nullable=False)
     data_mode: Mapped[str] = mapped_column(String(20), nullable=False)
     simulation_run_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    request_id: Mapped[str | None] = mapped_column(String(36))
     period_start: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     period_end: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(

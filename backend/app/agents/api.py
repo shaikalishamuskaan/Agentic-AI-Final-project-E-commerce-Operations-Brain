@@ -13,6 +13,7 @@ from app.agents.graph import InvestigationValidationError, invoke_investigation
 from app.agents.planner import PlannerProviderError
 from app.auth.dependencies import get_current_user
 from app.core.exceptions import ApiError
+from app.core.request_context import current_request_id
 from app.core.time import business_date_utc_bounds
 from app.database.models import (
     Investigation,
@@ -73,6 +74,7 @@ def create_investigation(
         simulation_run_id=payload.simulation_run_id,
         period_start=start,
         period_end=end,
+        request_id=current_request_id(),
         status="QUEUED",
         temporal_workflow_id=workflow_id,
     )
@@ -145,6 +147,7 @@ def analyze_investigation(
             session_factory=request.app.state.session_factory,
             actor=actor,
             settings=request.app.state.settings,
+            request_id=current_request_id(),
         )
     except InvestigationValidationError as error:
         raise ApiError(

@@ -11,6 +11,7 @@ from app.auth.security import decode_access_token
 from app.config import Settings
 from app.core.exceptions import ApiError
 from app.core.permissions import UserRole, require_role
+from app.core.request_context import user_id_context
 from app.database.models import User
 from app.database.session import get_session
 
@@ -51,6 +52,7 @@ def get_current_user(
     user = session.get(User, user_id)
     if user is None or not user.is_active:
         raise ApiError(401, "INVALID_ACCESS_TOKEN", "The access token is invalid or expired.")
+    user_id_context.set(str(user.id))
 
     # End the authentication read transaction so endpoint services can own their write transaction.
     session.commit()
