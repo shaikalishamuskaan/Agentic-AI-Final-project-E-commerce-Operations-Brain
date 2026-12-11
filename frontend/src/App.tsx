@@ -14,7 +14,7 @@ import {
   restoreSession,
 } from "./lib/api";
 
-type Route = "/" | "/assistant" | "/simulations" | "/users";
+type Route = "/" | "/assistant" | "/simulations" | "/actions" | "/users";
 type SessionState = "loading" | "anonymous" | "authenticated";
 
 const roleLabels: Record<UserRole, string> = {
@@ -25,7 +25,7 @@ const roleLabels: Record<UserRole, string> = {
 
 function routeFromLocation(): Route {
   const path = window.location.pathname;
-  if (path === "/assistant" || path === "/simulations" || path === "/users") return path;
+  if (path === "/assistant" || path === "/simulations" || path === "/actions" || path === "/users") return path;
   return "/";
 }
 
@@ -66,7 +66,7 @@ function App() {
     ? route
     : route === "/users" && user.role !== "ADMIN"
       ? "/"
-      : route === "/simulations" && user.role === "ANALYST"
+    : (route === "/simulations" || route === "/actions") && user.role === "ANALYST"
         ? "/"
         : route;
 
@@ -101,6 +101,8 @@ function App() {
         <SimulationsPage />
       ) : permittedRoute === "/users" ? (
         <UsersPage />
+      ) : permittedRoute === "/actions" ? (
+        <ActionsPage user={user} />
       ) : (
         <DashboardPage />
       )}
@@ -204,6 +206,7 @@ function AppShell({
     { route: "/", label: "Overview", icon: "◫" },
     { route: "/assistant", label: "Assistant", icon: "✳" },
     { route: "/simulations", label: "Simulations", icon: "⟳", roles: ["ADMIN", "OPS_MANAGER"] },
+    { route: "/actions", label: "Action approvals", icon: "✓", roles: ["ADMIN", "OPS_MANAGER"] },
     { route: "/users", label: "Team access", icon: "♙", roles: ["ADMIN"] },
   ];
   const visibleNavigation = navigation.filter((item) => !item.roles || item.roles.includes(user.role));
