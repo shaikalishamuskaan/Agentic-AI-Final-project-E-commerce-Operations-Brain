@@ -6,6 +6,8 @@ import {
   type ConversationSummary,
   type CurrentUser,
   type DashboardOverview,
+  type InvestigationReport,
+  type InvestigationStatus,
   type SimulationRun,
   type SimulationScenario,
   type UserRole,
@@ -403,6 +405,54 @@ function AssistantPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [investigationResults, setInvestigationResults] = useState<
+    Record<string, { status: string; report?: InvestigationReport; error?: string }>
+  >({});
+
+  const trackInvestigation = useCallback(async (investigationId: string) => {
+    try {
+      for (let attempt = 0; attempt < 90; attempt += 1) {
+        const state = await apiRequest<InvestigationStatus>(`/investigations/${investigationId}`);
+        if (state.status === "COMPLETED") {
+          const report = await apiRequest<InvestigationReport>(
+            `/investigations/${investigationId}/report`,
+          );
+          setInvestigationResults((current) => ({
+            ...current,
+            [investigationId]: { status: state.status, report },
+          }));
+          return;
+        }
+        if (state.status === "FAILED" || state.status === "CANCELLED") {
+          setInvestigationResults((current) => ({
+            ...current,
+            [investigationId]: {
+              status: state.status,
+              error: state.failure_category || "INVESTIGATION_FAILED",
+            },
+          }));
+          return;
+        }
+        setInvestigationResults((current) => ({
+          ...current,
+          [investigationId]: { status: state.status },
+        }));
+        await new Promise((resolve) => window.setTimeout(resolve, 2000));
+      }
+      setInvestigationResults((current) => ({
+        ...current,
+        [investigationId]: { status: "RUNNING" },
+      }));
+    } catch (reason) {
+      setInvestigationResults((current) => ({
+        ...current,
+        [investigationId]: {
+          status: "UNAVAILABLE",
+          error: reason instanceof Error ? reason.message : "Investigation status is unavailable.",
+        },
+      }));
+    }
+  }, []);
 
   const loadConversations = useCallback(async () => {
     setLoading(true);
@@ -422,10 +472,17 @@ function AssistantPage() {
     if (!selectedId) { setMessages([]); return; }
     let active = true;
     void apiRequest<{ items: ConversationMessage[] }>(`/conversations/${selectedId}/messages`)
-      .then((result) => { if (active) setMessages(result.items); })
+      .then((result) => {
+        if (!active) return;
+        setMessages(result.items);
+        result.items.forEach((message) => {
+          const investigationId = message.metadata.investigation_id;
+          if (typeof investigationId === "string") void trackInvestigation(investigationId);
+        });
+      })
       .catch((reason: unknown) => { if (active) setError(reason instanceof Error ? reason.message : "Messages could not be loaded."); });
     return () => { active = false; };
-  }, [selectedId]);
+  }, [selectedId, trackInvestigation]);
 
   const startConversation = async () => {
     setError("");
@@ -455,7 +512,15 @@ function AssistantPage() {
       });
       setMessages((items) => [...items, saved]);
       setDraft("");
-      setNotice("Message saved privately. Investigation responses will be enabled in a later phase.");
+      const investigationId = saved.metadata.investigation_id;
+      if (typeof investigationId === "string") {
+        setInvestigationResults((current) => ({
+          ...current,
+          [investigationId]: { status: "QUEUED" },
+        }));
+        void trackInvestigation(investigationId);
+        setNotice("Your question was saved and the investigation is queued.");
+      }
       setConversations((items) => items.map((item) => item.id === selectedId ? { ...item, message_count: item.message_count + 1 } : item));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Your message could not be saved.");
@@ -486,18 +551,54 @@ function AssistantPage() {
             <>
               <div className="chat-header"><div><span className="eyebrow">PRIVATE CONVERSATION</span><h2>{conversations.find((item) => item.id === selectedId)?.title || "New conversation"}</h2></div><span className="data-badge historical-badge">HISTORICAL</span></div>
               <div className="message-list">
-                {messages.length === 0 ? <div className="chat-prompt"><span>✳</span><strong>What would you like to understand?</strong><p>Try a question about sales performance, customer feedback or operational coverage.</p></div> : messages.map((message) => (
-                  <article key={message.id} className="message-row"><div className="message-avatar">{message.role === "USER" ? "Y" : "N"}</div><div className="message-body"><div className="message-meta"><strong>{message.role === "USER" ? "You" : "Ops Brain"}</strong><time>{new Date(message.created_at).toLocaleString()}</time></div><p>{message.content}</p>{message.metadata.investigation_workflow === "NOT_CONFIGURED" && <small className="message-status">Saved · investigation workflow not configured</small>}</div></article>
-                ))}
+                {messages.length === 0 ? <div className="chat-prompt"><span>✳</span><strong>What would you like to understand?</strong><p>Try a question about sales performance, customer feedback or operational coverage.</p></div> : messages.map((message) => {
+                  const rawInvestigationId = message.metadata.investigation_id;
+                  const investigationId = typeof rawInvestigationId === "string" ? rawInvestigationId : null;
+                  const result = investigationId ? investigationResults[investigationId] : undefined;
+                  const status = result?.status || String(message.metadata.investigation_workflow || "");
+                  const statusLabel = status === "QUEUED" ? "Investigation queued…"
+                    : status === "RUNNING" ? "Investigating…"
+                      : status === "COMPLETED" ? "Investigation complete"
+                        : status === "FAILED" || status === "CANCELLED" ? `Investigation ${status.toLowerCase()}: ${result?.error || "see investigation status"}`
+                          : status === "UNAVAILABLE" ? `Investigation status unavailable: ${result?.error || "try refreshing"}`
+                            : status === "NOT_CONFIGURED" ? "Saved only · no investigation was started for this older message"
+                              : "";
+                  return (
+                    <article key={message.id} className="message-row">
+                      <div className="message-avatar">{message.role === "USER" ? "Y" : "N"}</div>
+                      <div className="message-body">
+                        <div className="message-meta"><strong>{message.role === "USER" ? "You" : "Ops Brain"}</strong><time>{new Date(message.created_at).toLocaleString()}</time></div>
+                        <p>{message.content}</p>
+                        {statusLabel && <small className="message-status">{statusLabel}</small>}
+                        {result?.report && (
+                          <div className="investigation-result">
+                            <strong>Ops Brain investigation</strong>
+                            <p>{result.report.executive_summary}</p>
+                            {result.report.findings.map((finding) => (
+                              <div className="investigation-finding" key={finding.finding_id}>
+                                <span>{finding.domain}</span>
+                                <p>{finding.statement}</p>
+                                <small>{finding.evidence.map((item) => item.record_type).join(" · ")}</small>
+                              </div>
+                            ))}
+                            {result.report.missing_information.length > 0 && (
+                              <small className="investigation-limitations">Still needed: {result.report.missing_information.join("; ")}</small>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
               {notice && <div className="notice-bar"><span>✓</span>{notice}</div>}
               {error && <div className="inline-error assistant-error">{error}</div>}
               <form className="composer" onSubmit={(event) => void sendMessage(event)}>
                 <textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Ask a question about your operation…" rows={3} maxLength={10_000} />
-                <div className="composer-footer"><span><span className="composer-lock">⌑</span> Saved to your private history · Historical mode</span><button className="primary-button" disabled={saving || !draft.trim()}>{saving ? "Saving…" : "Save message"}<span>↑</span></button></div>
+                <div className="composer-footer"><span><span className="composer-lock">⌑</span> Private history · Historical investigation</span><button className="primary-button" disabled={saving || !draft.trim()}>{saving ? "Starting…" : "Investigate"}<span>↑</span></button></div>
               </form>
             </>
-          )}
+                )}
         </section>
       </div>
     </>

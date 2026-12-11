@@ -1,6 +1,6 @@
 """Owner-scoped conversation persistence services."""
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -12,6 +12,8 @@ from app.conversations.schemas import (
     MessageCreateRequest,
 )
 from app.core.exceptions import ApiError
+from app.core.request_context import current_request_id
+from app.database.models import Investigation, OutboxEvent, SimulationRun
 from app.database.models.core import Conversation, Message, User
 
 
@@ -155,7 +157,7 @@ def list_messages(
         "limit": limit,
         "offset": offset,
         "next_offset": offset + limit if has_more else None,
-        "investigation_workflow": "NOT_CONFIGURED",
+        "investigation_workflow": "DURABLE_TEMPORAL",
     }
 
 
@@ -165,22 +167,55 @@ def add_user_message(
     conversation_id: UUID,
     payload: MessageCreateRequest,
 ) -> dict[str, object]:
+    investigation_id = uuid4()
+    workflow_id = f"business-investigation:{investigation_id}"
     with session.begin():
         conversation = _require_owned_conversation(session, actor, conversation_id)
+        if payload.simulation_run_id is not None:
+            run = session.get(SimulationRun, payload.simulation_run_id)
+            if run is None or (actor.role != "ADMIN" and run.created_by != actor.id):
+                raise ApiError(
+                    404, "RESOURCE_NOT_FOUND", "The requested simulation run was not found."
+                )
+
+        content = payload.content.strip()
         message_metadata: dict[str, object] = {
             "data_mode": payload.data_mode.value,
             "simulation_run_id": str(payload.simulation_run_id)
             if payload.simulation_run_id
             else None,
-            "investigation_workflow": "NOT_CONFIGURED",
+            "investigation_workflow": "QUEUED",
+            "investigation_id": str(investigation_id),
         }
         message = Message(
             conversation_id=conversation.id,
             role="USER",
-            content=payload.content.strip(),
+            content=content,
             message_metadata=message_metadata,
         )
-        session.add(message)
+        request_id = current_request_id()
+        session.add_all(
+            [
+                message,
+                Investigation(
+                    id=investigation_id,
+                    conversation_id=conversation.id,
+                    requested_by=actor.id,
+                    query=content,
+                    data_mode=payload.data_mode.value,
+                    simulation_run_id=payload.simulation_run_id,
+                    request_id=request_id if request_id != "-" else None,
+                    status="QUEUED",
+                    temporal_workflow_id=workflow_id,
+                ),
+                OutboxEvent(
+                    event_type="INVESTIGATION_START",
+                    aggregate_id=investigation_id,
+                    payload={"investigation_id": str(investigation_id)},
+                    dedupe_key=f"investigation-start:{investigation_id}",
+                ),
+            ]
+        )
         session.flush()
         record_audit_event(
             session,
@@ -197,6 +232,6 @@ def add_user_message(
             "content": message.content,
             "metadata": message.message_metadata,
             "created_at": message.created_at,
-            "investigation_workflow": "NOT_CONFIGURED",
+            "investigation_workflow": "QUEUED",
         }
     return result

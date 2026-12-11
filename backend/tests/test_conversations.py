@@ -3,7 +3,7 @@ import asyncio
 import httpx
 
 
-def test_conversations_are_private_and_messages_label_workflow_status(auth_context) -> None:
+def test_conversations_are_private_and_messages_create_durable_investigations(auth_context) -> None:
     async def scenario() -> None:
         transport = httpx.ASGITransport(app=auth_context.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -26,7 +26,18 @@ def test_conversations_are_private_and_messages_label_workflow_status(auth_conte
                 json={"content": "Why did sales change?", "data_mode": "HISTORICAL"},
             )
             assert saved.status_code == 202
-            assert saved.json()["metadata"]["investigation_workflow"] == "NOT_CONFIGURED"
+            metadata = saved.json()["metadata"]
+            assert metadata["investigation_workflow"] == "QUEUED"
+            investigation_id = metadata["investigation_id"]
+            investigation = await client.get(
+                f"/api/v1/investigations/{investigation_id}",
+                headers=admin_headers,
+            )
+            assert investigation.status_code == 200
+            assert investigation.json()["status"] == "QUEUED"
+            assert investigation.json()["workflow_id"] == (
+                f"business-investigation:{investigation_id}"
+            )
 
             history = await client.get(
                 f"/api/v1/conversations/{conversation_id}/messages",
@@ -34,7 +45,8 @@ def test_conversations_are_private_and_messages_label_workflow_status(auth_conte
             )
             assert history.status_code == 200
             assert len(history.json()["items"]) == 1
-            assert history.json()["investigation_workflow"] == "NOT_CONFIGURED"
+            assert history.json()["investigation_workflow"] == "DURABLE_TEMPORAL"
+            assert history.json()["items"][0]["metadata"]["investigation_id"] == investigation_id
 
             invalid_mode = await client.post(
                 f"/api/v1/conversations/{conversation_id}/messages",

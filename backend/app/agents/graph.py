@@ -188,7 +188,15 @@ def _reflection(state: InvestigationState, runtime: GraphRuntime) -> dict[str, o
         try:
             draft = _model_reflection(request.question, findings, settings)
         except Exception as error:
-            raise PlannerProviderError("The configured investigation reflection failed.") from error
+            logger.warning(
+                "investigation_reflection_fallback",
+                extra={"error_category": type(error).__name__},
+            )
+            draft = _deterministic_reflection(request.question, findings)
+            draft.reason = (
+                "The optional model review failed; deterministic evidence checks were used. "
+                + draft.reason
+            )
     else:
         draft = _deterministic_reflection(request.question, findings)
 
@@ -341,6 +349,12 @@ def _build_report(state: InvestigationState) -> dict[str, object]:
     limitations = list(
         dict.fromkeys(limitation for item in findings for limitation in item.limitations)
     )
+    reflection = state.get("reflection")
+    if reflection and reflection.reason.startswith("The optional model review failed;"):
+        limitations.append(
+            "The optional model reflection was unavailable; "
+            "deterministic evidence-gap checks were used."
+        )
     if not request.question.strip():
         limitations.append("An empty question was rejected by request validation.")
     report = InvestigationReport(

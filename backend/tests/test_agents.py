@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -187,6 +188,37 @@ def test_configured_planner_failure_does_not_fall_back_to_a_report(
             )
     finally:
         session.close()
+
+
+def test_reflection_provider_failure_uses_deterministic_evidence_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agents import graph
+
+    def fail_provider(_question, _findings, _settings):
+        raise TimeoutError("provider failed")
+
+    monkeypatch.setattr(graph, "_model_reflection", fail_provider)
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        groq_api_key=SecretStr("test-only-key"),
+        groq_model="test-model",
+    )
+    state = {
+        "request": InvestigationRequest(question="Review sales", max_additional_cycles=0),
+        "findings": [],
+        "completed_domains": [],
+        "reflection_cycles": 0,
+    }
+
+    result = graph._reflection(
+        state,
+        SimpleNamespace(context=SimpleNamespace(settings=settings)),
+    )
+
+    assert "deterministic evidence checks were used" in result["reflection"].reason
+    assert result["reflection"].additional_agents == []
 
 
 def test_simulated_specialists_keep_evidence_run_scoped_and_non_causal(auth_context) -> None:

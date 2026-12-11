@@ -169,6 +169,33 @@ export interface ConversationMessage {
   created_at: string;
 }
 
+export interface InvestigationStatus {
+  investigation_id: string;
+  status: "QUEUED" | "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED";
+  workflow_id: string;
+  failure_category: string | null;
+}
+
+export interface InvestigationReport {
+  schema_version: string;
+  executive_summary: string;
+  findings: Array<{
+    finding_id: string;
+    domain: string;
+    statement: string;
+    confidence: number;
+    evidence: Array<{
+      evidence_id: string;
+      record_type: string;
+      source_dataset?: string | null;
+      currency?: string | null;
+    }>;
+    limitations: string[];
+  }>;
+  recommendations: Array<{ guidance: string }>;
+  missing_information: string[];
+}
+
 export interface SimulationScenario {
   id: string;
   scenario_key: string;
