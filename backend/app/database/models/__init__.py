@@ -1,5 +1,6 @@
 """Application-owned ORM models registered with Alembic metadata."""
 
+from app.database.models.actions import ActionApproval, ActionExecution, ActionProposal
 from app.database.models.commerce import (
     Customer,
     DatasetSource,
@@ -26,6 +27,9 @@ from app.database.models.simulation import (
 from app.database.models.workflow import OutboxEvent
 
 __all__ = [
+    "ActionApproval",
+    "ActionExecution",
+    "ActionProposal",
     "AuditEvent",
     "AgentRun",
     "Conversation",
