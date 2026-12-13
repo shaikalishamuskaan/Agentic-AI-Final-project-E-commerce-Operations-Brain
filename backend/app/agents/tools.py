@@ -214,6 +214,27 @@ def sales_findings(
     request: InvestigationRequest,
 ) -> list[Finding]:
     assert request.start_date is not None and request.end_date_exclusive is not None
+    question = request.question.casefold()
+    asks_for_annual = any(term in question for term in ("year", "yearly", "annual"))
+    asks_for_monthly = any(
+        term in question
+        for term in (
+            "month",
+            "monthly",
+            "trend",
+            "over time",
+            "change",
+            "compare",
+            "drop",
+            "declin",
+        )
+    )
+    asks_for_month_extremes = asks_for_monthly and any(
+        term in question for term in ("highest", "lowest", "maximum", "minimum", "max", "min")
+    ) and any(term in question for term in ("month", "monthly", "per month", "each month"))
+    asks_for_categories = any(
+        term in question for term in ("category", "categories", "product", "products")
+    )
     period_start, period_end = source_local_date_bounds(
         request.start_date, request.end_date_exclusive
     )
@@ -241,12 +262,16 @@ def sales_findings(
         data_mode=request.data_mode,
         simulation_run_id=request.simulation_run_id,
     )
-    category_summaries = get_product_category_summary(
-        session,
-        period_start,
-        period_end,
-        data_mode=request.data_mode,
-        simulation_run_id=request.simulation_run_id,
+    category_summaries = (
+        get_product_category_summary(
+            session,
+            period_start,
+            period_end,
+            data_mode=request.data_mode,
+            simulation_run_id=request.simulation_run_id,
+        )
+        if asks_for_categories
+        else []
     )
     findings: list[Finding] = []
     for item in summaries:
@@ -356,7 +381,29 @@ def sales_findings(
             for bucket in source_trend
             if _month_is_fully_covered(bucket.month, request.start_date, request.end_date_exclusive)
         ]
-        if not source_trend:
+        if asks_for_month_extremes and complete_months:
+            lowest_value = min(bucket.delivered_item_gmv for bucket in complete_months)
+            highest_value = max(bucket.delivered_item_gmv for bucket in complete_months)
+            lowest_months = [
+                bucket for bucket in complete_months if bucket.delivered_item_gmv == lowest_value
+            ]
+            highest_months = [
+                bucket for bucket in complete_months if bucket.delivered_item_gmv == highest_value
+            ]
+            lowest_text = ", ".join(f"{bucket.month:%Y-%m}" for bucket in lowest_months)
+            highest_text = ", ".join(f"{bucket.month:%Y-%m}" for bucket in highest_months)
+            trend_statement = (
+                f"Among {len(complete_months)} fully covered calendar months, the lowest "
+                f"delivered item GMV was {item.currency} {lowest_value} in {lowest_text}; "
+                f"the highest was {item.currency} {highest_value} in {highest_text}. "
+                "Monthly values are listed in the metrics."
+            )
+        elif asks_for_month_extremes:
+            trend_statement = (
+                "No fully covered calendar months with delivered item GMV were available "
+                "to compare for monthly highs and lows."
+            )
+        elif not source_trend:
             trend_statement = (
                 "No delivered order-item rows were available to calculate a monthly sales trend."
             )
@@ -418,11 +465,102 @@ def sales_findings(
             )
         )
 
+        if any(
+            phrase in request.question.casefold()
+            for phrase in ("year", "yearly", "annual", "annually")
+        ):
+            yearly_gmv: dict[int, Decimal] = {}
+            for bucket in source_trend:
+                yearly_gmv[bucket.month.year] = (
+                    yearly_gmv.get(bucket.month.year, Decimal("0"))
+                    + bucket.delivered_item_gmv
+                )
+
+            annual_evidence = evidence.model_copy(
+                update={
+                    "evidence_id": (
+                        f"sales-annual:{item.source_id}:{item.currency}:{request.start_date}"
+                    ),
+                    "record_type": "annual_delivered_item_gmv",
+                    "aggregate_query": (
+                        "Sum delivered item prices by source-local calendar year; freight excluded."
+                    ),
+                    "limitations": [
+                        *trend_limitations,
+                        "The first or last calendar year may cover only part of that year.",
+                        "Years and months without delivered item rows are omitted, not "
+                        "treated as zero.",
+                    ],
+                }
+            )
+            annual_lines: list[str] = []
+            annual_metrics: list[MetricObservation] = []
+            for year, amount in sorted(yearly_gmv.items()):
+                year_start = date(year, 1, 1)
+                year_end = date(year + 1, 1, 1)
+                covered_start = max(year_start, request.start_date)
+                covered_end = min(year_end, request.end_date_exclusive)
+                partial = covered_start != year_start or covered_end != year_end
+                coverage = "PARTIAL_SELECTED_PERIOD" if partial else "FULL_CALENDAR_YEAR"
+                annual_lines.append(
+                    f"{year}{' (partial selected period)' if partial else ''}: "
+                    f"{item.currency} {amount}"
+                )
+                annual_metrics.append(
+                    MetricObservation(
+                        metric_name="annual_delivered_item_gmv",
+                        value=str(amount),
+                        unit="currency",
+                        currency=item.currency,
+                        period_start=covered_start,
+                        period_end_exclusive=covered_end,
+                        dimensions={
+                            "source_id": item.source_id,
+                            "calendar_year": str(year),
+                            "coverage": coverage,
+                        },
+                        metric_version=item.metric_version,
+                    )
+                )
+            if annual_lines:
+                findings.append(
+                    Finding(
+                        finding_id=f"sales-annual-{item.source_id}-{item.currency}".lower(),
+                        domain=InvestigationDomain.SALES,
+                        statement=(
+                            "Delivered item GMV by source-local calendar year "
+                            "(item prices, freight excluded): "
+                            + "; ".join(annual_lines)
+                            + "."
+                        ),
+                        classification=FindingClassification.OBSERVED_FACT,
+                        evidence=[annual_evidence],
+                        metrics=annual_metrics,
+                        record_origins=annual_evidence.record_origin,
+                        confidence=1,
+                        confidence_explanation=(
+                            "Annual totals are deterministic sums of delivered item GMV "
+                            "monthly aggregates from the canonical commerce KPI service."
+                        ),
+                        limitations=annual_evidence.limitations,
+                    )
+                )
+
+        if not asks_for_monthly or asks_for_annual:
+            findings = [
+                finding
+                for finding in findings
+                if not finding.finding_id.startswith("sales-trend-")
+            ]
+
         source_categories = [
             category
             for category in category_summaries
             if category.source_id == item.source_id and category.currency == item.currency
         ]
+        if not asks_for_categories:
+            continue
+
         category_evidence = evidence.model_copy(
             update={
                 "evidence_id": (

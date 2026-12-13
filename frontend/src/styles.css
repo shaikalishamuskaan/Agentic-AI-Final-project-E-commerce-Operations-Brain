@@ -208,6 +208,26 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .investigation-finding { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .investigation-finding > span { color: var(--teal-800); font-size: 11px; font-weight: 800; letter-spacing: 0.08em; }
 .investigation-finding > small, .investigation-limitations { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.report-context { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.report-context span, .message-mode { color: var(--muted); font-size: 10px; }
+.report-context span { padding: 4px 7px; border: 1px solid var(--line); border-radius: 5px; background: #fff; }
+.report-metrics { margin-top: 12px; }
+.report-metrics > summary { margin: 8px 0; color: #526878; font-size: 10px; font-weight: 700; cursor: pointer; }
+.report-section h4 { display: block; margin: 8px 0; color: #526878; font-size: 10px; }
+.report-metric-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 7px; }
+.report-metric { display: grid; gap: 4px; padding: 8px; border: 1px solid #e6edef; border-radius: 6px; background: #fff; }
+.report-metric span { color: var(--muted); font-size: 9px; text-transform: capitalize; }
+.report-metric strong { color: #344f60; font-size: 12px; }
+.report-metric small, .report-section small, .report-recommendation small, .evidence-item small { display: block; color: var(--muted); font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
+.report-evidence { margin-top: 10px; color: #4e6473; font-size: 10px; }
+.report-evidence summary { cursor: pointer; font-weight: 700; }
+.evidence-item, .report-recommendation { display: grid; gap: 4px; margin-top: 8px; padding: 8px; border-radius: 6px; background: #fff; }
+.report-section { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--line); }
+.report-section > p, .report-section li, .report-recommendation p { color: #526878; font-size: 10px; line-height: 1.5; }
+.composer-controls { display: grid; grid-template-columns: minmax(155px, 220px) minmax(220px, 1fr); align-items: center; gap: 7px 12px; margin-top: 12px; }
+.composer-controls .field-label { margin: 0; }
+.composer-controls > small { grid-column: 2; color: var(--muted); font-size: 10px; }
+.composer-controls .inline-error { color: #a74343; }
 .notice-bar { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border: 1px solid #d9eee8; border-radius: 6px; background: #f3fbf7; color: #397e70; font-size: 10px; line-height: 1.5; }
 .notice-bar > span { font-weight: 800; }
 .assistant-error { margin: 0 18px 9px; }

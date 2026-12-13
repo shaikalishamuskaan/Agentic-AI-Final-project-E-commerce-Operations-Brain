@@ -98,7 +98,7 @@ function App() {
   return (
     <AppShell user={user} route={permittedRoute} onNavigate={navigate} onLogout={handleLogout}>
       {permittedRoute === "/assistant" ? (
-        <AssistantPage />
+        <AssistantPage user={user} />
       ) : permittedRoute === "/simulations" ? (
         <SimulationsPage />
       ) : permittedRoute === "/users" ? (
@@ -396,11 +396,15 @@ function SourceMetrics({
   );
 }
 
-function AssistantPage() {
+function AssistantPage({ user }: { user: CurrentUser }) {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [draft, setDraft] = useState("");
+  const [dataMode, setDataMode] = useState<"HISTORICAL" | "SIMULATED" | "COMBINED">("HISTORICAL");
+  const [simulationRuns, setSimulationRuns] = useState<SimulationRun[]>([]);
+  const [simulationRunId, setSimulationRunId] = useState("");
+  const [simulationRunsError, setSimulationRunsError] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -408,6 +412,27 @@ function AssistantPage() {
   const [investigationResults, setInvestigationResults] = useState<
     Record<string, { status: string; report?: InvestigationReport; error?: string }>
   >({});
+  const canUseSimulations = user.role === "ADMIN" || user.role === "OPS_MANAGER";
+
+  useEffect(() => {
+    if (!canUseSimulations) return;
+    let active = true;
+    apiRequest<SimulationRun[]>("/simulations/runs")
+      .then((runs) => {
+        if (!active) return;
+        const completedRuns = runs.filter((run) => run.status === "COMPLETED");
+        setSimulationRuns(completedRuns);
+        setSimulationRunId((current) => current || completedRuns[0]?.id || "");
+      })
+      .catch((reason) => {
+        if (active) {
+          setSimulationRunsError(
+            reason instanceof Error ? reason.message : "Simulation runs could not be loaded.",
+          );
+        }
+      });
+    return () => { active = false; };
+  }, [canUseSimulations]);
 
   const trackInvestigation = useCallback(async (investigationId: string) => {
     try {
@@ -508,7 +533,11 @@ function AssistantPage() {
     try {
       const saved = await apiRequest<ConversationMessage>(`/conversations/${selectedId}/messages`, {
         method: "POST",
-        body: JSON.stringify({ content: draft, data_mode: "HISTORICAL" }),
+        body: JSON.stringify({
+          content: draft,
+          data_mode: dataMode,
+          simulation_run_id: dataMode === "HISTORICAL" ? null : simulationRunId,
+        }),
       });
       setMessages((items) => [...items, saved]);
       setDraft("");
@@ -549,7 +578,7 @@ function AssistantPage() {
             <div className="chat-empty"><div className="chat-empty-icon">✳</div><h2>Start with a business question.</h2><p>Your conversation history is private to your account and carries its selected data mode.</p><button className="primary-button" onClick={() => void startConversation()}>Start a conversation <span>→</span></button></div>
           ) : (
             <>
-              <div className="chat-header"><div><span className="eyebrow">PRIVATE CONVERSATION</span><h2>{conversations.find((item) => item.id === selectedId)?.title || "New conversation"}</h2></div><span className="data-badge historical-badge">HISTORICAL</span></div>
+              <div className="chat-header"><div><span className="eyebrow">PRIVATE CONVERSATION</span><h2>{conversations.find((item) => item.id === selectedId)?.title || "New conversation"}</h2></div><span className={`data-badge ${dataMode === "HISTORICAL" ? "historical-badge" : "simulated-badge"}`}>{dataMode}</span></div>
               <div className="message-list">
                 {messages.length === 0 ? <div className="chat-prompt"><span>✳</span><strong>What would you like to understand?</strong><p>Try a question about sales performance, customer feedback or operational coverage.</p></div> : messages.map((message) => {
                   const rawInvestigationId = message.metadata.investigation_id;
@@ -569,21 +598,72 @@ function AssistantPage() {
                       <div className="message-body">
                         <div className="message-meta"><strong>{message.role === "USER" ? "You" : "Ops Brain"}</strong><time>{new Date(message.created_at).toLocaleString()}</time></div>
                         <p>{message.content}</p>
+                        {message.role === "USER" && typeof message.metadata.data_mode === "string" && (
+                          <small className="message-mode">{message.metadata.data_mode}{typeof message.metadata.simulation_run_id === "string" ? ` · run ${message.metadata.simulation_run_id}` : ""}</small>
+                        )}
                         {statusLabel && <small className="message-status">{statusLabel}</small>}
                         {result?.report && (
                           <div className="investigation-result">
                             <strong>Ops Brain investigation</strong>
+                            <div className="report-context">
+                              <span>{result.report.intent.replaceAll("_", " ")}</span>
+                              <span>{result.report.data_mode}{result.report.simulation_run_id ? ` · run ${result.report.simulation_run_id}` : ""}</span>
+                              <span>{result.report.period_start} to {result.report.period_end_exclusive} · {result.report.business_timezone}</span>
+                              <span>Sources: {result.report.source_coverage.join(", ") || "none"}</span>
+                            </div>
                             <p>{result.report.executive_summary}</p>
                             {result.report.findings.map((finding) => (
                               <div className="investigation-finding" key={finding.finding_id}>
-                                <span>{finding.domain}</span>
+                                <span>{finding.domain} · {finding.classification} · confidence {(finding.confidence * 100).toFixed(0)}%</span>
                                 <p>{finding.statement}</p>
-                                <small>{finding.evidence.map((item) => item.record_type).join(" · ")}</small>
+                                {finding.metrics.length > 0 && (
+                                  <details className="report-metrics">
+                                    <summary>Measured values ({finding.metrics.length})</summary>
+                                    <div className="report-metric-list">
+                                      {finding.metrics.map((metric, index) => (
+                                        <div className="report-metric" key={`${metric.metric_name}-${metric.period_start}-${index}`}>
+                                          <span>{metric.metric_name.replaceAll("_", " ")}</span>
+                                          <strong>{metric.value}{metric.currency ? ` ${metric.currency}` : metric.unit ? ` ${metric.unit}` : ""}</strong>
+                                          <small>{metric.period_start || ""}{metric.period_end_exclusive ? ` to ${metric.period_end_exclusive}` : ""}{Object.entries(metric.dimensions).map(([key, value]) => ` · ${key}: ${value}`).join("")}</small>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </details>
+                                )}
+                                {finding.evidence.length > 0 && (
+                                  <details className="report-evidence">
+                                    <summary>Evidence ({finding.evidence.length})</summary>
+                                    {finding.evidence.map((item) => (
+                                      <div className="evidence-item" key={item.evidence_id}>
+                                        <strong>{item.record_type}</strong>
+                                        <small>Evidence: {item.evidence_id}</small>
+                                        <small>{item.source_dataset || "Source not specified"}{item.record_origin.length ? ` · ${item.record_origin.join(", ")}` : ""}{item.currency ? ` · ${item.currency}` : ""}{item.unit ? ` · ${item.unit}` : ""}</small>
+                                        {(item.period_start || item.period_end_exclusive) && <small>Period: {item.period_start || "—"} to {item.period_end_exclusive || "—"}</small>}
+                                        {item.metric_version && <small>Metric version: {item.metric_version}</small>}
+                                        {item.aggregate_query && <small>{item.aggregate_query}</small>}
+                                        {item.source_provenance.length > 0 && <small>Provenance: {item.source_provenance.map((source) => [source.dataset_version_id, source.ingestion_batch_id].filter(Boolean).join(" / ")).join("; ")}</small>}
+                                        {item.limitations.length > 0 && <small>Limits: {item.limitations.join("; ")}</small>}
+                                      </div>
+                                    ))}
+                                  </details>
+                                )}
+                                {finding.limitations.length > 0 && <small className="investigation-limitations">Limits: {finding.limitations.join("; ")}</small>}
                               </div>
                             ))}
+                            {result.report.root_cause_assessment.candidate_causes.length > 0 && (
+                              <section className="report-section"><h4>Cause assessment</h4>{result.report.root_cause_assessment.candidate_causes.map((candidate, index) => <p key={`${candidate.classification}-${index}`}><strong>{candidate.classification}:</strong> {candidate.cause} <small>{candidate.confidence_explanation}</small>{candidate.supporting_evidence_ids.length > 0 && <small>Supporting evidence: {candidate.supporting_evidence_ids.join(", ")}</small>}{candidate.contradictory_evidence_ids.length > 0 && <small>Contradictory evidence: {candidate.contradictory_evidence_ids.join(", ")}</small>}{candidate.limitations.length > 0 && <small>Limits: {candidate.limitations.join("; ")}</small>}</p>)}</section>
+                            )}
+                            {result.report.cross_domain_relationships.length > 0 && (
+                              <section className="report-section"><h4>Cross-domain relationships</h4><ul>{result.report.cross_domain_relationships.map((relationship) => <li key={relationship}>{relationship}</li>)}</ul></section>
+                            )}
+                            {result.report.recommendations.length > 0 && (
+                              <section className="report-section"><h4>Recommendations</h4>{result.report.recommendations.map((recommendation) => <article className="report-recommendation" key={recommendation.recommendation_id}><strong>{recommendation.guidance}</strong><p>{recommendation.rationale}</p><small>Expected impact: {recommendation.expected_impact}</small>{recommendation.risks.length > 0 && <small>Risks: {recommendation.risks.join("; ")}</small>}{recommendation.prerequisites.length > 0 && <small>Prerequisites: {recommendation.prerequisites.join("; ")}</small>}</article>)}</section>
+                            )}
+                            {result.report.proposed_action_references.length > 0 && <section className="report-section"><h4>Proposed action references</h4><ul>{result.report.proposed_action_references.map((reference) => <li key={reference}>{reference}</li>)}</ul></section>}
                             {result.report.missing_information.length > 0 && (
                               <small className="investigation-limitations">Still needed: {result.report.missing_information.join("; ")}</small>
                             )}
+                            {(result.report.assumptions.length > 0 || result.report.limitations.length > 0) && <details className="report-evidence"><summary>Report assumptions and limits</summary>{result.report.assumptions.map((assumption) => <small key={assumption}>Assumption: {assumption}</small>)}{result.report.limitations.map((limitation) => <small key={limitation}>Limit: {limitation}</small>)}</details>}
                           </div>
                         )}
                       </div>
@@ -595,7 +675,26 @@ function AssistantPage() {
               {error && <div className="inline-error assistant-error">{error}</div>}
               <form className="composer" onSubmit={(event) => void sendMessage(event)}>
                 <textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Ask a question about your operation…" rows={3} maxLength={10_000} />
-                <div className="composer-footer"><span><span className="composer-lock">⌑</span> Private history · Historical investigation</span><button className="primary-button" disabled={saving || !draft.trim()}>{saving ? "Starting…" : "Investigate"}<span>↑</span></button></div>
+                <div className="composer-controls">
+                  <label className="field-label" htmlFor="assistant-data-mode">Data mode</label>
+                  <select id="assistant-data-mode" className="form-select" value={dataMode} onChange={(event) => setDataMode(event.target.value as "HISTORICAL" | "SIMULATED" | "COMBINED")}>
+                    <option value="HISTORICAL">Historical source data</option>
+                    <option value="SIMULATED" disabled={!canUseSimulations}>Simulation only</option>
+                    <option value="COMBINED" disabled={!canUseSimulations}>Historical + simulation</option>
+                  </select>
+                  {dataMode !== "HISTORICAL" && (
+                    <>
+                      <label className="field-label" htmlFor="assistant-simulation-run">Completed simulation run</label>
+                      <select id="assistant-simulation-run" className="form-select" value={simulationRunId} onChange={(event) => setSimulationRunId(event.target.value)} disabled={simulationRuns.length === 0}>
+                        <option value="">Select a run</option>
+                        {simulationRuns.map((run) => <option value={run.id} key={run.id}>{run.scenario_version} · seed {run.seed} · {run.id}</option>)}
+                      </select>
+                      {simulationRunsError && <small className="inline-error">{simulationRunsError}</small>}
+                      {simulationRuns.length === 0 && !simulationRunsError && <small>Create a completed run from Simulations before investigating simulated data.</small>}
+                    </>
+                  )}
+                </div>
+                <div className="composer-footer"><span><span className="composer-lock">⌑</span> Private history · {dataMode} investigation</span><button className="primary-button" disabled={saving || !draft.trim() || (dataMode !== "HISTORICAL" && !simulationRunId)}>{saving ? "Starting…" : "Investigate"}<span>↑</span></button></div>
               </form>
             </>
                 )}

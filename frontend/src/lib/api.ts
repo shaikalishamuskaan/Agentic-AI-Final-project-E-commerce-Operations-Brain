@@ -178,22 +178,81 @@ export interface InvestigationStatus {
 
 export interface InvestigationReport {
   schema_version: string;
+  question: string;
+  intent: string;
+  data_mode: "HISTORICAL" | "SIMULATED" | "COMBINED";
+  simulation_run_id: string | null;
+  business_timezone: string;
+  period_start: string;
+  period_end_exclusive: string;
+  source_coverage: string[];
   executive_summary: string;
   findings: Array<{
     finding_id: string;
     domain: string;
     statement: string;
+    classification: string;
     confidence: number;
+    record_origins: string[];
     evidence: Array<{
       evidence_id: string;
       record_type: string;
+      record_ids: string[];
+      aggregate_query: string | null;
+      source_provenance: Array<{
+        dataset_version_id: string | null;
+        ingestion_batch_id: string | null;
+      }>;
       source_dataset?: string | null;
+      source_version: string | null;
+      ingestion_batch_id: string | null;
+      simulation_run_id: string | null;
+      record_origin: string[];
+      period_start: string | null;
+      period_end_exclusive: string | null;
       currency?: string | null;
+      unit: string | null;
+      metric_version: string | null;
+      limitations: string[];
+    }>;
+    metrics: Array<{
+      metric_name: string;
+      value: string;
+      unit: string;
+      currency: string | null;
+      period_start: string | null;
+      period_end_exclusive: string | null;
+      dimensions: Record<string, string>;
     }>;
     limitations: string[];
   }>;
-  recommendations: Array<{ guidance: string }>;
+  root_cause_assessment: {
+    candidate_causes: Array<{
+      cause: string;
+      classification: string;
+      supporting_evidence_ids: string[];
+      contradictory_evidence_ids: string[];
+      confidence_explanation: string;
+      limitations: string[];
+    }>;
+  };
+  cross_domain_relationships: string[];
+  recommendations: Array<{
+    recommendation_id: string;
+    guidance: string;
+    rationale: string;
+    linked_finding_ids: string[];
+    linked_evidence_ids: string[];
+    expected_impact: string;
+    risks: string[];
+    prerequisites: string[];
+  }>;
+  proposed_action_references: string[];
   missing_information: string[];
+  assumptions: string[];
+  limitations: string[];
+  additional_investigation_cycles: number;
+  generated_at: string;
 }
 
 export interface SimulationScenario {

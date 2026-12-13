@@ -324,6 +324,46 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
         assert "electronics" in category_finding.statement
         assert all(evidence.source_provenance for evidence in category_finding.evidence)
 
+        total_only = sales_findings(
+            session,
+            InvestigationRequest(
+                question="How much total sales revenue did we generate?",
+                start_date="2024-01-01",
+                end_date_exclusive="2024-03-01",
+            ),
+        )
+        assert total_only
+        assert all(finding.finding_id.startswith("sales-summary") for finding in total_only)
+
+        monthly_extremes = sales_findings(
+            session,
+            InvestigationRequest(
+                question="Which fully covered month had the highest and lowest sales revenue?",
+                start_date="2024-01-01",
+                end_date_exclusive="2024-03-01",
+            ),
+        )
+        monthly_finding = next(
+            item for item in monthly_extremes if item.finding_id.startswith("sales-trend")
+        )
+        assert "lowest delivered item GMV was BRL 10.00 in 2024-01" in monthly_finding.statement
+        assert "highest was BRL 20.00 in 2024-02" in monthly_finding.statement
+        assert not any(item.finding_id.startswith("sales-categories") for item in monthly_extremes)
+
+        annual_findings = sales_findings(
+            session,
+            InvestigationRequest(
+                question="What was delivered item GMV by calendar year?",
+                start_date="2024-01-01",
+                end_date_exclusive="2024-03-01",
+            ),
+        )
+        annual_finding = next(
+            item for item in annual_findings if item.finding_id.startswith("sales-annual")
+        )
+        assert "2024 (partial selected period): BRL 30.00" in annual_finding.statement
+        assert not any(item.finding_id.startswith("sales-trend") for item in annual_findings)
+
         support = support_findings(
             session,
             InvestigationRequest(
