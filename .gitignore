@@ -25,7 +25,6 @@ keys/
 data/incoming/
 data/raw/
 data/manifests/batches/
-data/manifests/olist-brazilian-ecommerce/
 data/staging/
 data/curated/
 data/quarantine/

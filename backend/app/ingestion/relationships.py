@@ -1,4 +1,4 @@
-"""Privacy-safe source-key and foreign-key review for Olist CSV files."""
+"""Privacy-safe source-key and foreign-key review for CSV datasets."""
 
 import csv
 import json

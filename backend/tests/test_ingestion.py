@@ -11,15 +11,13 @@ from app.ingestion.relationships import review_relationships
 
 def test_source_catalog_records_license_and_geography() -> None:
     catalog = load_catalog(Path(__file__).parents[2] / "data/catalog/sources.json")
-    olist = get_source(catalog, "olist-brazilian-ecommerce")
-    uci = get_source(catalog, "uci-online-retail-ii")
+    novamart = get_source(catalog, "novamart-synthetic-v1")
 
-    assert olist.use_status == "selected"
-    assert "Non-commercial" in olist.use_restrictions
-    assert olist.geography == "Brazil"
-    assert olist.currency == "BRL"
-    assert uci.use_status == "deferred"
-    assert uci.currency == "GBP"
+    assert novamart.use_status == "selected"
+    assert "not stated" in novamart.license_name.casefold()
+    assert "synthetic" in novamart.use_restrictions
+    assert novamart.geography == "Fictional single-store business in India"
+    assert novamart.currency == "INR"
 
 
 def test_csv_staging_preserves_raw_quarantines_bad_rows_and_is_idempotent(

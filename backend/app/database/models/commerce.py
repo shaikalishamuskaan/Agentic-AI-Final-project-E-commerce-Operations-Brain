@@ -294,6 +294,7 @@ class OrderItem(Base, _HistoricalRecord):
             name="ck_order_items_origin_run",
         ),
         Index("ix_order_items_product", "product_id"),
+        Index("ix_order_items_order", "order_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -343,6 +344,7 @@ class Payment(Base, _HistoricalRecord):
             "(record_origin = 'SIMULATED' AND simulation_run_id IS NOT NULL)",
             name="ck_commerce_payments_origin_run",
         ),
+        Index("ix_commerce_payments_order", "order_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -382,6 +384,7 @@ class Review(Base, _HistoricalRecord):
             "(record_origin = 'SIMULATED' AND simulation_run_id IS NOT NULL)",
             name="ck_commerce_reviews_origin_run",
         ),
+        Index("ix_commerce_reviews_order", "order_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
