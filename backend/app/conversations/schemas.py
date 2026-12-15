@@ -1,6 +1,6 @@
 """Conversation request and response contracts."""
 
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -42,6 +42,8 @@ class MessageCreateRequest(BaseModel):
     content: str = Field(min_length=1, max_length=10_000)
     data_mode: DataMode = DataMode.HISTORICAL
     simulation_run_id: UUID | None = None
+    start_date: date | None = None
+    end_date_exclusive: date | None = None
 
     @field_validator("content")
     @classmethod
@@ -53,6 +55,13 @@ class MessageCreateRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_run_selection(self) -> "MessageCreateRequest":
+        if (self.start_date is None) != (self.end_date_exclusive is None):
+            raise ValueError("Both start_date and end_date_exclusive must be provided together")
+        if self.start_date is not None and self.end_date_exclusive is not None:
+            if self.end_date_exclusive <= self.start_date:
+                raise ValueError("end_date_exclusive must be after start_date")
+            if (self.end_date_exclusive - self.start_date).days > 366:
+                raise ValueError("Conversation investigation periods cannot exceed 366 days")
         if (
             self.data_mode in {DataMode.SIMULATED, DataMode.COMBINED}
             and self.simulation_run_id is None

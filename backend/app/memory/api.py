@@ -4,6 +4,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
 
 from app.auth.dependencies import require_roles
 from app.core.exceptions import ApiError
@@ -12,6 +14,7 @@ from app.database.models import User
 from app.database.models.core import Investigation
 from app.database.models.memory import Incident, IncidentLearningDocument
 from app.database.models.simulation import SimulationRun
+from app.database.session import get_session
 from app.memory.service import (
     IncidentLearningInput,
     MeasuredOutcomeInput,
@@ -22,6 +25,44 @@ from app.memory.service import (
 
 router = APIRouter(prefix="/incidents", tags=["incident memory"])
 incident_operators = require_roles(UserRole.ADMIN, UserRole.OPS_MANAGER)
+
+
+@router.get("")
+def list_incident_history(
+    actor: User = Depends(incident_operators),
+    session: Session = Depends(get_session),
+) -> list[dict[str, object]]:
+    """Return owner-scoped incident history with its recorded outcomes."""
+    query = select(Incident).options(selectinload(Incident.outcomes))
+    if actor.role != UserRole.ADMIN:
+        query = query.where(Incident.requested_by == actor.id)
+    incidents = session.scalars(query.order_by(Incident.created_at.desc()).limit(100)).all()
+    return [
+        {
+            "id": str(incident.id),
+            "title": incident.title,
+            "summary": incident.summary,
+            "severity": incident.severity,
+            "status": incident.status,
+            "domains": incident.domains,
+            "root_cause_classification": incident.root_cause_classification,
+            "root_cause_summary": incident.root_cause_summary,
+            "record_origins": incident.record_origins,
+            "period_start": incident.period_start.isoformat() if incident.period_start else None,
+            "period_end": incident.period_end.isoformat() if incident.period_end else None,
+            "created_at": incident.created_at.isoformat() if incident.created_at else None,
+            "outcomes": [
+                {
+                    "status": outcome.status,
+                    "measured_outcome": outcome.measured_outcome,
+                    "evidence_refs": outcome.evidence_refs,
+                    "measured_at": outcome.measured_at.isoformat() if outcome.measured_at else None,
+                }
+                for outcome in sorted(incident.outcomes, key=lambda item: item.created_at)
+            ],
+        }
+        for incident in incidents
+    ]
 
 
 class IncidentLearningResponse(BaseModel):

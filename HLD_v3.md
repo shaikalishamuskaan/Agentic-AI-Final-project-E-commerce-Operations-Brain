@@ -37,7 +37,7 @@ The system must demonstrate:
 
 - One fictional Indian e-commerce business workspace.
 - Sales, order, product, inventory, marketing and customer-support analysis.
-- Multiple public source datasets, including Olist as a historical reference source, subject to source inspection and license review.
+- NovaMart v1 is the only selected dataset; its license is unstated, so it remains local until rights are verified.
 - Canonical data mapping, source provenance, AI-assisted text enrichment and deterministic synthetic operational data.
 - PostgreSQL as the source of truth for structured application and business records.
 - LangGraph Supervisor and specialist agents.
@@ -171,7 +171,7 @@ The target domains are:
 - Marketing: campaigns, spend, impressions, clicks, conversions and promotions where a trustworthy source exists; otherwise controlled simulation.
 - Customer support: tickets, complaint categories, events, resolution and escalation records where a trustworthy source exists; otherwise AI-assisted text enrichment and controlled simulation.
 
-Olist is retained as a Brazilian historical source for fields it actually contains. It is not treated as complete inventory, marketing or support operational history and is not relabelled as Indian company history.
+NovaMart v1 is the selected synthetic source for sales, inventory, campaigns, support, payments, refunds and customer signals. It covers one fictional store for three months and is always marked SIMULATED.
 
 ### 7.2 Acquisition pipeline
 
@@ -236,7 +236,7 @@ Every imported, generated or derived record must carry sufficient lineage, eithe
 | `SIMULATED` | Controlled synthetic records for the fictional Indian business | Default for recent/current operational questions and action demonstrations |
 | `COMBINED` | A report may compare compatible evidence from historical and simulated origins while labelling every source | Explicit cross-context analysis only when semantically valid |
 
-The fictional operating business is Indian: currency INR and business timezone `Asia/Kolkata`. Olist remains Brazilian, retains BRL and original geography. Do not aggregate INR and BRL as if identical. Currency conversion is permitted only with an explicitly sourced, date-appropriate rate and displayed conversion assumptions; otherwise show separate currency metrics. Do not portray Olist customers/sellers/orders as the fictional Indian company's actual history.
+NovaMart represents one fictional Indian store, uses INR and `Asia/Kolkata`, and covers 2026-09-02 through 2026-11-30. It is synthetic prototype data, not real business history. The current source cannot support multi-year or regional comparisons.
 
 Historical mode can answer only within the actual source date range. A historical dataset ending years earlier cannot answer what happened yesterday in the current date. If the requested date is outside coverage, the system must explain the limitation or offer simulated mode.
 
@@ -420,7 +420,7 @@ Docker Compose provides the local development topology for PostgreSQL, Qdrant, T
 | Public datasets have incompatible schemas or licenses | Source registry, license review, staging, explicit mapping and quarantine |
 | False cross-dataset joins | Stable source keys, mapping evidence and synthetic bridge labels |
 | Synthetic facts mistaken for historical facts | Record-level origin, report labels and mode filters |
-| Geographic/currency mismatch | Preserve Olist BRL/Brazil context; India INR/IST context; no implicit aggregation |
+| Synthetic data misrepresentation | Label NovaMart as synthetic SIMULATED data and state its date/store coverage |
 | LLM hallucination | Narrow tools, typed outputs, evidence requirements, reflection and evaluations |
 | Agent parallel state collisions | Explicit reducers and isolated output keys |
 | Duplicate or stale actions | Proposal version/hash, idempotency key, revalidation and audit |

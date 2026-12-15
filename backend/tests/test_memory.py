@@ -122,6 +122,12 @@ def test_incident_learning_api_is_operator_only_and_persists_on_index_failure(
             assert response.status_code == 201
             assert response.json()["indexing_status"] == "FAILED"
             assert response.json()["outcome_status"] == "NOT_MEASURED"
+            anonymous_history = await client.get("/api/v1/incidents")
+            assert anonymous_history.status_code == 401
+            history = await client.get("/api/v1/incidents", headers=headers)
+            assert history.status_code == 200
+            assert history.json()[0]["id"] == response.json()["incident_id"]
+            assert history.json()[0]["outcomes"][0]["status"] == "NOT_MEASURED"
 
             analyst_login = await client.post(
                 "/api/v1/auth/login",

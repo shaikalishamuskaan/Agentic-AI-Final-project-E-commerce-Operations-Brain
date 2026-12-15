@@ -153,6 +153,32 @@ export interface DashboardOverview {
   sources: DashboardSource[];
 }
 
+export interface NovaMartDashboard {
+  dataset: string;
+  business_name: string;
+  currency: string;
+  business_timezone: string;
+  period_start: string;
+  period_end_exclusive: string;
+  coverage: string;
+  record_count: number;
+  sales: {
+    total_orders: number;
+    paid_orders: number;
+    gross_revenue: string;
+    successful_refunds: string;
+    net_revenue: string;
+    average_paid_order_value: string | null;
+    paid_revenue_by_category: Array<{ category: string; revenue: string }>;
+  };
+  inventory: { low_stock_rows: number; out_of_stock_rows: number; late_purchase_orders: number };
+  marketing: { spend: string; attributed_revenue: string; roas: string | null };
+  payments: { attempts: number; failed_attempts: number; failure_rate: string | null };
+  customer_experience: { tickets: number; average_rating: number | null; negative_reviews_rating_1_or_2: number };
+  promotions: { paid_redemptions: number; paid_revenue: string };
+  limitations: string[];
+}
+
 export interface ConversationSummary {
   id: string;
   title: string;
@@ -187,6 +213,14 @@ export interface InvestigationReport {
   period_end_exclusive: string;
   source_coverage: string[];
   executive_summary: string;
+  agents_consulted: string[];
+  agent_activity: Array<{
+    agent_name: string;
+    status: "COMPLETED" | "SKIPPED";
+    iteration: number;
+    input_summary: Record<string, unknown>;
+    output_summary: Record<string, unknown>;
+  }>;
   findings: Array<{
     finding_id: string;
     domain: string;
@@ -273,5 +307,46 @@ export interface SimulationRun {
   event_count: number;
   events_by_type: Record<string, number>;
   created_at: string | null;
+}
+
+export interface SimulationCatalog {
+  available: boolean;
+  store?: string;
+  currency: string | null;
+  timezone?: string;
+  products: Array<{
+    id: string;
+    name: string;
+    price: string;
+    category: string;
+    stock_locations: Array<{
+      warehouse_id: string;
+      warehouse: string;
+      quantity_on_hand: number;
+      reorder_level: number;
+    }>;
+  }>;
+  campaigns: Array<{ id: string; name: string; channel: string }>;
+}
+
+export interface IncidentHistoryItem {
+  id: string;
+  title: string;
+  summary: string;
+  severity: string;
+  status: string;
+  domains: string[];
+  root_cause_classification: string;
+  root_cause_summary: string | null;
+  record_origins: string[];
+  period_start: string | null;
+  period_end: string | null;
+  created_at: string | null;
+  outcomes: Array<{
+    status: string;
+    measured_outcome: Record<string, unknown> | null;
+    evidence_refs: Array<Record<string, unknown>>;
+    measured_at: string | null;
+  }>;
 }
 

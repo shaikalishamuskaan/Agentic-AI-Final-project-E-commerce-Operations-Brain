@@ -1,5 +1,7 @@
 """Owner-scoped conversation persistence services."""
 
+import re
+from datetime import timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
@@ -13,7 +15,9 @@ from app.conversations.schemas import (
 )
 from app.core.exceptions import ApiError
 from app.core.request_context import current_request_id
+from app.core.time import business_date_utc_bounds
 from app.database.models import Investigation, OutboxEvent, SimulationRun
+from app.database.models import InvestigationReport as InvestigationReportRecord
 from app.database.models.core import Conversation, Message, User
 
 
@@ -29,6 +33,53 @@ def _require_owned_conversation(
     if conversation is None:
         raise ApiError(404, "RESOURCE_NOT_FOUND", "The requested conversation was not found.")
     return conversation
+
+
+_FOLLOW_UP_RE = re.compile(
+    r"^(?:fix|resolve|do that|what should (?:i|we) do|what next|recommend(?: actions?)?|"
+    r"take action|restock|pause|run|create (?:a )?ticket)\b|"
+    r"\b(?:it|this|that|them|those)\b",
+    re.IGNORECASE,
+)
+
+
+def _investigation_query(
+    session: Session,
+    conversation_id: UUID,
+    actor: User,
+    payload: MessageCreateRequest,
+    content: str,
+) -> str:
+    """Attach the latest compatible finding summary to short contextual follow-ups."""
+    if len(content) > 180 or not _FOLLOW_UP_RE.search(content):
+        return content
+    prior = session.execute(
+        select(Investigation, InvestigationReportRecord)
+        .join(
+            InvestigationReportRecord,
+            InvestigationReportRecord.investigation_id == Investigation.id,
+        )
+        .where(
+            Investigation.conversation_id == conversation_id,
+            Investigation.requested_by == actor.id,
+            Investigation.status == "COMPLETED",
+            Investigation.data_mode == payload.data_mode.value,
+            Investigation.simulation_run_id == payload.simulation_run_id,
+        )
+        .order_by(Investigation.created_at.desc(), Investigation.id.desc())
+        .limit(1)
+    ).first()
+    if prior is None:
+        return content
+    investigation, report = prior
+    prior_question = investigation.query.split(
+        "\n\nConversation context (prior turn):", maxsplit=1
+    )[0]
+    return (
+        f"{content}\n\nConversation context (prior turn):\n"
+        f"Previous question: {prior_question[:2000]}\n"
+        f"Previous evidence summary: {report.summary[:2000]}"
+    )
 
 
 def _conversation_summary(session: Session, conversation: Conversation) -> dict[str, object]:
@@ -179,11 +230,18 @@ def add_user_message(
                 )
 
         content = payload.content.strip()
+        investigation_query = _investigation_query(
+            session, conversation.id, actor, payload, content
+        )
         message_metadata: dict[str, object] = {
             "data_mode": payload.data_mode.value,
             "simulation_run_id": str(payload.simulation_run_id)
             if payload.simulation_run_id
             else None,
+            "start_date": payload.start_date.isoformat() if payload.start_date else None,
+            "end_date_exclusive": (
+                payload.end_date_exclusive.isoformat() if payload.end_date_exclusive else None
+            ),
             "investigation_workflow": "QUEUED",
             "investigation_id": str(investigation_id),
         }
@@ -201,9 +259,24 @@ def add_user_message(
                     id=investigation_id,
                     conversation_id=conversation.id,
                     requested_by=actor.id,
-                    query=content,
+                    query=investigation_query,
                     data_mode=payload.data_mode.value,
                     simulation_run_id=payload.simulation_run_id,
+                    period_start=(
+                        business_date_utc_bounds(
+                            payload.start_date, payload.start_date + timedelta(days=1)
+                        )[0]
+                        if payload.start_date is not None
+                        else None
+                    ),
+                    period_end=(
+                        business_date_utc_bounds(
+                            payload.end_date_exclusive,
+                            payload.end_date_exclusive + timedelta(days=1),
+                        )[0]
+                        if payload.end_date_exclusive is not None
+                        else None
+                    ),
                     request_id=request_id if request_id != "-" else None,
                     status="QUEUED",
                     temporal_workflow_id=workflow_id,

@@ -1,6 +1,9 @@
 import asyncio
+from uuid import UUID
 
 import httpx
+
+from app.database.models import Investigation
 
 
 def test_conversations_are_private_and_messages_create_durable_investigations(auth_context) -> None:
@@ -47,6 +50,37 @@ def test_conversations_are_private_and_messages_create_durable_investigations(au
             assert len(history.json()["items"]) == 1
             assert history.json()["investigation_workflow"] == "DURABLE_TEMPORAL"
             assert history.json()["items"][0]["metadata"]["investigation_id"] == investigation_id
+
+            dated = await client.post(
+                f"/api/v1/conversations/{conversation_id}/messages",
+                headers=admin_headers,
+                json={
+                    "content": "How did the campaign perform?",
+                    "data_mode": "HISTORICAL",
+                    "start_date": "2026-10-17",
+                    "end_date_exclusive": "2026-11-16",
+                },
+            )
+            assert dated.status_code == 202
+            dated_id = dated.json()["metadata"]["investigation_id"]
+            assert dated.json()["metadata"]["start_date"] == "2026-10-17"
+            with auth_context.app.state.session_factory() as session:
+                stored = session.get(Investigation, UUID(dated_id))
+                assert stored is not None
+                assert stored.period_start is not None
+                assert stored.period_start.isoformat().startswith("2026-10-16T18:30:00")
+                assert stored.period_end is not None
+                assert stored.period_end.isoformat().startswith("2026-11-15T18:30:00")
+
+            partial_period = await client.post(
+                f"/api/v1/conversations/{conversation_id}/messages",
+                headers=admin_headers,
+                json={
+                    "content": "Search one date only",
+                    "start_date": "2026-11-01",
+                },
+            )
+            assert partial_period.status_code == 422
 
             invalid_mode = await client.post(
                 f"/api/v1/conversations/{conversation_id}/messages",

@@ -1,188 +1,90 @@
-# AI E-commerce Operations Brain
+﻿# AI E-commerce Operations Brain
 
-Local development scaffold for the modular-monolith application described in
-the project specifications. This repository is being implemented in approved,
-verifiable phases.
+A local, evidence-first operations assistant built around the synthetic NovaMart v1 dataset. The app answers business questions from normalized historical records, investigates across domains, proposes simulation-only actions for a separate human approver, and recalls saved incidents.
 
-## Prerequisites
+## What happens when someone asks a question
 
-- Python 3.13
-- uv
-- Node.js and npm
-- Docker Engine with the Docker Compose plugin (or `docker-compose`)
+1. React sends an authenticated request to FastAPI.
+2. The investigation is saved to PostgreSQL with an outbox record.
+3. Temporal starts a durable workflow and invokes the LangGraph investigation.
+4. The supervisor routes to domain specialists. Specialists use deterministic SQL analytics for sales, inventory, campaigns/promotions, payments, customer support and memory.
+5. Reflection checks for missing evidence and unsupported claims. The API returns a structured report with findings, source provenance, metrics and limitations.
+6. Actions follow a separate path: a typed proposal targets a simulation run, another authorized user approves it, and Temporal applies one idempotent simulated effect. Historical source rows are never changed.
 
-## Start the development services
+## Local setup
 
-Copy `.env.example` to `.env` and replace its local placeholders. From the
-repository root, run:
+Prerequisites: Python 3.13, uv, Node.js/npm, and Docker Compose. Copy `.env.example` to `.env`, configure local credentials and a matching RS256 key pair, then start services:
 
 ```powershell
 docker-compose --env-file .env -f infra/docker/docker-compose.yml up --build -d
-```
-
-The API health endpoint is `http://localhost:8000/health`; the Vite frontend is
-at `http://localhost:5173`.
-
-After the services are running, apply application-owned database migrations:
-
-```powershell
 docker-compose --env-file .env -f infra/docker/docker-compose.yml exec api uv run alembic upgrade head
-Invoke-WebRequest -Uri http://localhost:8000/health/ready -UseBasicParsing
+Invoke-WebRequest -UseBasicParsing http://localhost:8000/health/ready
 ```
 
-Configure `JWT_PRIVATE_KEY` and `JWT_PUBLIC_KEY` in `.env` with a matching RSA key pair in PEM format. Encode line breaks as `\n` in the environment values. The API signs access tokens with RS256. Keep the private key secret; only the API needs it. Refresh cookies use `HttpOnly`, `Secure` in non-local environments, and `SameSite=Strict`; this configuration intentionally does not use CSRF tokens.
-To create the first administrator, set the three `BOOTSTRAP_ADMIN_*` values in
-`.env`, then run this once after migrations:
+Create the first administrator once, after migrations, by setting `BOOTSTRAP_ADMIN_*` values in `.env`:
 
 ```powershell
 Set-Location backend
 uv run python -m app.auth.bootstrap_admin
 ```
 
-The bootstrap command refuses to run after any user exists. Remove the bootstrap
-password from `.env` after the initial account is created. There is no public
-registration endpoint.
+Remove the bootstrap password from `.env` after the account is created. Open the app at `http://localhost:5173`; Swagger is at `http://localhost:8000/docs`.
 
-## Backend checks
+## NovaMart data
+
+The selected input is the user-provided archive extracted under `data/incoming/novamart-v1/`. It contains 22 CSVs and 1,030 rows. The importer verifies the manifest checksums, row counts and relationships, then stores records in 22 normalized PostgreSQL tables as historical data. Ground-truth answers are excluded from production queries.
+
+The archive does not state its license or original creator. Keep it local for the non-commercial prototype until those terms are confirmed. The data describes one fictional store, INR and Asia/Kolkata, from 2026-09-02 to 2026-11-30. It is not real EPAM data and cannot support live, regional or multi-year claims.
+
+If a fresh database needs loading, create an administrator first, then run from `backend`:
 
 ```powershell
-Set-Location backend
+uv run python -m app.ingestion.cli load-novamart
+```
+
+Import is checksum-verified and idempotent. It does not create a simulation run. The current PostgreSQL source catalog contains NovaMart only.
+
+## Product views
+
+- **Overview** reads the NovaMart dashboard: net paid sales, orders, AOV, stock warnings, campaign ROAS, payment failures, customer ratings and promotion orders. It shows the date range and metric limitations.
+- **Assistant** supports historical investigations with optional explicit date bounds and displays a plain-English summary, domain findings, evidence and uncertainty. Operators can also choose a simulation run for simulated or combined investigations.
+- **Simulations** starts a deterministic what-if run. The starter scenario links source product, warehouse and campaign IDs; new events remain run-scoped and separate from history.
+- **Action approvals** shows typed proposals and their approval/execution status. The submitter cannot approve their own proposal.
+- **Incident memory** lists saved operator incidents and whether outcomes were measured. Similarity is context; it is not proof that a previous action caused an outcome.
+
+Sample questions include “Which categories had the most paid sales?”, “What payment failure reasons were recorded?”, “Which products need a stock review?”, and “What sales were associated with FESTIVE20?”. State the period when asking; the complete available date range is shown in the Overview.
+
+## Useful API routes
+
+- `GET /api/v1/dashboard/novamart`
+- `POST /api/v1/investigations` and `GET /api/v1/investigations/{id}/report`
+- `GET /api/v1/simulations/catalog`, `POST /api/v1/simulations/scenarios`, `POST /api/v1/simulations/runs`
+- `/api/v1/action-proposals` for propose, approve and execute operations
+- `POST /api/v1/incidents/learn`, `GET /api/v1/incidents`, and `POST /api/v1/incidents/{id}/outcomes`
+
+All protected routes require a bearer token. Temporal keeps investigations and actions durable; PostgreSQL is authoritative. Qdrant is the incident similarity index. LangSmith is optional observability. There is no live store, campaign, payment or support adapter.
+
+## Verification
+
+From `backend`:
+
+```powershell
 uv sync --all-groups
 uv run ruff check .
 uv run pytest
 ```
 
-## Dataset catalog and staging
-
-Review available source records and license restrictions from `backend`:
+From `frontend`:
 
 ```powershell
-uv run python -m app.ingestion.cli catalog
-```
-
-After downloading Olist through Kaggle and extracting it under
-`data/incoming/olist/`, stage an individual source CSV without changing the
-downloaded file. Olist is licensed for non-commercial use only:
-
-```powershell
-uv run python -m app.ingestion.cli stage olist-brazilian-ecommerce `
-  ..\data\incoming\olist\olist_orders_dataset.csv
-```
-
-The adapter preserves a checksum-verified raw copy, writes a profile and
-idempotent batch manifest, stages valid rows, and quarantines rows missing
-required source fields. After staging and reviewing all eight selected files,
-apply the database migration and load canonical records:
-
-```powershell
-Set-Location backend
-uv run alembic upgrade head
-uv run python -m app.ingestion.cli load-olist
-```
-
-The canonical adapter keeps Olist timestamps as naive source-local values
-because the source does not specify a timezone. Its sales summary groups by
-source and currency, counts all order statuses, and calculates GMV from item
-prices on delivered orders only; freight is excluded. Olist values remain BRL.
-Olist has no reliable inventory, campaign, or support history, so those domains
-remain unsupported. Olist use is restricted to non-commercial activity under
-its recorded license.
-
-## Isolated simulations
-
-Simulation APIs are limited to `ADMIN` and `OPS_MANAGER` users. Create a
-versioned scenario with `POST /api/v1/simulations/scenarios`, then start a run
-with `POST /api/v1/simulations/runs` using its `scenario_id` and an integer
-`seed`. Scenario configuration accepts a business start date, 1–90 day range,
-currency, synthetic products and campaigns, and support ticket volume. Each run
-stores separate events with `SIMULATED` origin, scenario/version, seed, run ID,
-and generator version. Repeating the same scenario version and seed reproduces
-the same structured events in a separate run; generated events never update
-historical commerce rows.
-
-Support tickets use deterministic template narratives by default. Optional
-Groq enrichment is available through the run event narrative endpoint; set
-`GROQ_API_KEY` and `GROQ_MODEL` in the backend environment to enable it. Only
-controlled synthetic category and priority values are sent to Groq. Provider,
-model, and prompt version are stored with the generated narrative.
-
-To apply the additive simulation schema and rebuild the API container:
-
-```powershell
-docker-compose --env-file .env -f infra/docker/docker-compose.yml run --rm api uv run alembic upgrade head
-docker-compose --env-file .env -f infra/docker/docker-compose.yml up --build -d api
-```
-
-After logging in, create a scenario and run using the authenticated
-`/api/v1/simulations/scenarios` and `/api/v1/simulations/runs` endpoints. Read
-paginated run events from `/api/v1/simulations/runs/{run_id}/events`; pass
-`event_type=support.ticket` to find support tickets for optional narrative
-enrichment. Scenario version rows are immutable; make a new version when
-changing the configuration. Run event records are stored separately from
-historical commerce tables.
-
-## Frontend checks
-
-```powershell
-Set-Location frontend
 npm ci
 npm run build
 ```
 
-The first authenticated operations workspace and historical dashboard are
-available. Investigation orchestration and AI-generated responses remain later
-phase work.
+The five archive scenarios have a deterministic evaluation that checks relevant domain evidence, source provenance, limitations and that causal conclusions remain unknown. Optional DeepEval judges require provider credentials and calibrated human references; passing unit tests is not an LLM quality certification.
 
-## Phase 7 operations workspace
+See [the mentor walkthrough](docs/MENTOR_WALKTHROUGH.md), [the demo runbook](docs/DEMO_RUNBOOK.md), [the operations runbook](docs/OPERATIONS_RUNBOOK.md), and [the original migration assessment](docs/NOVAMART_MIGRATION_ASSESSMENT.md).
 
-The Vite application at `http://localhost:5173` provides these authenticated
-views:
+## Current boundaries
 
-- **Overview** reads `GET /api/v1/dashboard/overview` and labels each source,
-  currency, date period, source timezone, business timezone, and metric version.
-  Historical sources and currencies remain separate; an empty dataset is shown
-  as `NO_DATA` instead of displaying fabricated values.
-- **Assistant** stores private, owner-scoped conversations and user messages.
-  Message history is available at `/api/v1/conversations/{id}/messages`. The
-  investigation workflow is not connected yet, so the UI identifies saved
-  messages as pending that later integration.
-- **Simulations** is visible to `ADMIN` and `OPS_MANAGER` roles; **Team access**
-  is visible only to `ADMIN`. The API continues to enforce these permissions.
-
-The frontend keeps access tokens in memory, restores sessions through the
-HttpOnly refresh cookie, and sends API requests through the Vite `/api` proxy.
-To activate the source mounts on an existing Docker Compose deployment, run:
-
-```powershell
-docker-compose --env-file .env -f infra/docker/docker-compose.yml up --build -d --force-recreate api frontend
-```
-
-## Phase 8 investigation graph
-
-`POST /api/v1/investigations/analyze` runs the LangGraph investigation graph
-synchronously and returns a typed, evidence-bearing report. It is a development
-and evaluation endpoint: the report is not persisted, and it does not start a
-durable workflow. Historical questions may omit dates to use detected source
-coverage. Simulated or combined questions must include a run ID; run ownership
-is checked by the API.
-
-Example simulated request (send the access token from `/api/v1/auth/login` as a
-Bearer token):
-
-```json
-{
-  "question": "Did the sales decline coincide with inventory shortages or a paused campaign?",
-  "data_mode": "SIMULATED",
-  "simulation_run_id": "<run UUID>"
-}
-```
-
-The Supervisor uses deterministic domain cues as the routing authority; a
-configured Groq planner may help formulate investigation questions, but cannot
-add unrelated domains when explicit cues match. Specialist calculations still
-use read-only SQL/domain tools. Provider errors return an unavailable response;
-the graph does not invent a completed report. Tool evidence includes source
-version and ingestion batch for historical aggregates or run provenance for
-synthetic events. Olist reviews are reported as feedback signals, not support
-tickets; historical inventory and campaign findings remain unknown because
-those source domains are absent.
+This is a local prototype, not a production service. Historical data is synthetic and only covers three months. Inventory has a latest snapshot rather than daily balances. Campaign attribution and time overlap do not establish causality. Profit and lost demand are not estimated. Approved actions affect only simulation records. Fresh Docker setup depends on Docker Hub and package registry access.

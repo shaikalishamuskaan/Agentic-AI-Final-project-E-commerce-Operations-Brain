@@ -5,10 +5,12 @@ import {
   type ConversationMessage,
   type ConversationSummary,
   type CurrentUser,
-  type DashboardOverview,
+  type NovaMartDashboard,
   type InvestigationReport,
   type InvestigationStatus,
+  type IncidentHistoryItem,
   type SimulationRun,
+  type SimulationCatalog,
   type SimulationScenario,
   type UserRole,
   login,
@@ -16,7 +18,7 @@ import {
   restoreSession,
 } from "./lib/api";
 
-type Route = "/" | "/assistant" | "/simulations" | "/actions" | "/users";
+type Route = "/" | "/assistant" | "/simulations" | "/actions" | "/memory" | "/users";
 type SessionState = "loading" | "anonymous" | "authenticated";
 
 const roleLabels: Record<UserRole, string> = {
@@ -27,7 +29,7 @@ const roleLabels: Record<UserRole, string> = {
 
 function routeFromLocation(): Route {
   const path = window.location.pathname;
-  if (path === "/assistant" || path === "/simulations" || path === "/actions" || path === "/users") return path;
+  if (path === "/assistant" || path === "/simulations" || path === "/actions" || path === "/memory" || path === "/users") return path;
   return "/";
 }
 
@@ -68,7 +70,7 @@ function App() {
     ? route
     : route === "/users" && user.role !== "ADMIN"
       ? "/"
-    : (route === "/simulations" || route === "/actions") && user.role === "ANALYST"
+    : (route === "/simulations" || route === "/actions" || route === "/memory") && user.role === "ANALYST"
         ? "/"
         : route;
 
@@ -105,6 +107,8 @@ function App() {
         <UsersPage />
       ) : permittedRoute === "/actions" ? (
         <ActionsPage user={user} />
+      ) : permittedRoute === "/memory" ? (
+        <MemoryPage />
       ) : (
         <DashboardPage />
       )}
@@ -211,6 +215,7 @@ function AppShell({
     { route: "/actions", label: "Action approvals", icon: "✓", roles: ["ADMIN", "OPS_MANAGER"] },
     { route: "/users", label: "Team access", icon: "♙", roles: ["ADMIN"] },
   ];
+  navigation.splice(4, 0, { route: "/memory", label: "Incident memory", icon: "M", roles: ["ADMIN", "OPS_MANAGER"] });
   const visibleNavigation = navigation.filter((item) => !item.roles || item.roles.includes(user.role));
 
   const chooseRoute = (nextRoute: Route) => {
@@ -289,7 +294,7 @@ function PageHeading({
 }
 
 function DashboardPage() {
-  const [data, setData] = useState<DashboardOverview | null>(null);
+  const [data, setData] = useState<NovaMartDashboard | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -297,7 +302,7 @@ function DashboardPage() {
     setLoading(true);
     setError("");
     try {
-      setData(await apiRequest<DashboardOverview>("/dashboard/overview"));
+      setData(await apiRequest<NovaMartDashboard>("/dashboard/novamart"));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The dashboard could not be loaded.");
     } finally {
@@ -306,102 +311,56 @@ function DashboardPage() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+  const money = (value: string | null | undefined) => value == null
+    ? "Not available"
+    : new Intl.NumberFormat("en-IN", { style: "currency", currency: data?.currency || "INR" }).format(Number(value));
 
   return (
     <>
-      <PageHeading
-        eyebrow="BUSINESS OVERVIEW"
-        title="Good operations start with a clear view."
-        description="A source-aware snapshot of commerce performance and operational coverage."
-        action={<button className="secondary-button" onClick={() => void load()} disabled={loading}>↻ <span>Refresh</span></button>}
-      />
-      <div className="overview-toolbar">
-        <div className="filter-chip"><span className="filter-label">DATA MODE</span><strong>Historical</strong><span className="chip-caret">⌄</span></div>
-        <div className="filter-chip"><span className="filter-label">PERIOD</span><strong>{data?.period.start_date ? `${data.period.start_date} – ${data.period.end_date_exclusive}` : "Source coverage"}</strong><span className="chip-caret">⌄</span></div>
-        <div className="timezone-note">Business timezone <strong>Asia/Kolkata</strong></div>
-      </div>
-
-      {loading ? <LoadingPanel label="Loading source-aware metrics…" /> : error ? (
-        <ErrorPanel message={error} retry={() => void load()} />
-      ) : data?.coverage === "NO_DATA" ? (
-        <div className="empty-dashboard">
-          <div className="empty-illustration"><span>↗</span><span>◌</span><span>•</span></div>
-          <span className="eyebrow">NO METRICS IN THIS PERIOD</span>
-          <h2>There’s no commerce data to summarize yet.</h2>
-          <p>Load a reviewed source or choose a period covered by your data. Historical records remain separate from simulations.</p>
-          <div className="empty-meta"><span>MODE: {data?.data_mode}</span><span>SOURCE COVERAGE: NONE</span><span>TIME BASIS: {data?.period.basis}</span></div>
-        </div>
-      ) : (
-        <div className="source-sections">
-          {data?.sources.map((source) => <SourceMetrics key={`${source.source_id}-${source.currency}`} source={source} period={data.period} />)}
-        </div>
-      )}
-
-      <div className="coverage-footer">
-        <div><span className="coverage-dot" /><span>Data coverage</span><strong>{data?.coverage || "Checking"}</strong></div>
-        <span>Metric rules are deterministic and source-aware.</span>
-      </div>
+      <PageHeading eyebrow="NOVAMART BUSINESS OVERVIEW" title="A clear view of store operations." description="Historical sales, stock, campaign, payment and customer signals for EPAM Store." action={<button className="secondary-button" onClick={() => void load()} disabled={loading}>Refresh</button>} />
+      {loading ? <LoadingPanel label="Loading NovaMart data…" /> : error ? <ErrorPanel message={error} retry={() => void load()} /> : data?.coverage === "NO_DATA" ? (
+        <div className="empty-dashboard"><span className="eyebrow">DATA NOT LOADED</span><h2>NovaMart history is not available yet.</h2><p>{data.limitations[0]}</p></div>
+      ) : data ? (
+        <>
+          <div className="overview-toolbar">
+            <div className="filter-chip"><span className="filter-label">STORE</span><strong>{data.business_name}</strong></div>
+            <div className="filter-chip"><span className="filter-label">PERIOD</span><strong>{data.period_start} to {data.period_end_exclusive}</strong></div>
+            <div className="timezone-note">Business timezone <strong>{data.business_timezone}</strong></div>
+          </div>
+          <div className="metric-grid">
+            {[
+              { label: "Net paid sales", value: money(data.sales?.net_revenue), helper: "After successful refunds" },
+              { label: "Paid orders", value: data.sales?.paid_orders.toLocaleString("en-IN") ?? "—", helper: `${data.sales?.total_orders.toLocaleString("en-IN") ?? 0} total orders` },
+              { label: "Average order value", value: money(data.sales?.average_paid_order_value), helper: "Paid orders only" },
+              { label: "Low stock checks", value: data.inventory?.low_stock_rows.toLocaleString("en-IN") ?? "—", helper: `${data.inventory?.out_of_stock_rows ?? 0} out of stock` },
+              { label: "Campaign ROAS", value: data.marketing?.roas ?? "Not available", helper: `${money(data.marketing?.spend)} campaign spend` },
+              { label: "Payment failures", value: data.payments?.failed_attempts.toLocaleString("en-IN") ?? "—", helper: `${data.payments?.failure_rate ?? "Not available"}% of attempts` },
+              { label: "Customer rating", value: data.customer_experience?.average_rating?.toFixed(2) ?? "Not available", helper: `${data.customer_experience?.negative_reviews_rating_1_or_2 ?? 0} low-rated reviews` },
+              { label: "Promotion orders", value: data.promotions?.paid_redemptions.toLocaleString("en-IN") ?? "—", helper: money(data.promotions?.paid_revenue) },
+            ].map((metric) => <article className="metric-card" key={metric.label}><div className="metric-top"><span>{metric.label}</span></div><strong className="metric-value">{metric.value}</strong><span className="metric-helper">{metric.helper}</span></article>)}
+          </div>
+          <section className="surface-card category-summary">
+            <div className="section-title"><div><span className="eyebrow">PAID SALES</span><h2>Leading product categories</h2></div><span className="data-badge currency-badge">{data.currency}</span></div>
+            {(data.sales?.paid_revenue_by_category ?? []).slice(0, 5).map((item) => <div className="category-row" key={item.category}><span>{item.category}</span><strong>{money(item.revenue)}</strong></div>)}
+          </section>
+          <div className="provenance-panel"><div className="provenance-title"><strong>How to read these numbers</strong></div><p>Sales are successful payments before refunds. Net sales subtract successful refunds. Campaign-attributed sales are not proof that ads caused sales; stock is a latest snapshot, not a daily history.</p><ul>{data.limitations.map((item) => <li key={item}>{item}</li>)}</ul></div>
+        </>
+      ) : null}
+      <div className="coverage-footer"><div><span className="coverage-dot" /><span>Data coverage</span><strong>{data?.coverage || "Checking"}</strong></div><span>Metrics come from normalized NovaMart records.</span></div>
     </>
   );
 }
-
-function SourceMetrics({
-  source,
-  period,
-}: {
-  source: DashboardOverview["sources"][number];
-  period: DashboardOverview["period"];
-}) {
-  const currency = (value: string | null) => {
-    if (value === null) return "—";
-    const amount = Number(value);
-    return Number.isFinite(amount)
-      ? new Intl.NumberFormat("en-IN", { style: "currency", currency: source.currency }).format(amount)
-      : `${source.currency} ${value}`;
-  };
-  const rate = source.cancellation_rate === null ? "—" : `${(Number(source.cancellation_rate) * 100).toFixed(2)}%`;
-  const metrics = [
-    { label: "Delivered item GMV", value: currency(source.delivered_item_gmv), helper: "Item price only · freight excluded", icon: "↗", color: "blue" },
-    { label: "Total orders", value: source.total_orders.toLocaleString("en-IN"), helper: `${source.delivered_orders.toLocaleString("en-IN")} delivered`, icon: "▤", color: "teal" },
-    { label: "Average order value", value: currency(source.average_order_value), helper: "Delivered orders only", icon: "◉", color: "violet" },
-    { label: "Cancellation rate", value: rate, helper: `${source.cancelled_orders.toLocaleString("en-IN")} canceled orders`, icon: "⌁", color: "amber" },
-  ];
-
-  return (
-    <section className="source-section">
-      <div className="source-heading">
-        <div><span className="eyebrow">SOURCE SUMMARY</span><h2>{source.source_id}</h2></div>
-        <div className="source-badges"><span className="data-badge historical-badge">HISTORICAL</span><span className="data-badge currency-badge">{source.currency}</span></div>
-      </div>
-      <div className="metric-grid">
-        {metrics.map((metric) => (
-          <article className="metric-card" key={metric.label}>
-            <div className="metric-top"><span>{metric.label}</span><span className={`metric-icon ${metric.color}`}>{metric.icon}</span></div>
-            <strong className="metric-value">{metric.value}</strong>
-            <span className="metric-helper">{metric.helper}</span>
-          </article>
-        ))}
-      </div>
-      <div className="provenance-panel">
-        <div className="provenance-title"><span className="provenance-icon">⌑</span><div><strong>Source &amp; calculation context</strong><span>Use these labels when interpreting the summary.</span></div></div>
-        <div className="provenance-details">
-          <div><span>PERIOD</span><strong>{period.start_date} – {period.end_date_exclusive} <small>(end exclusive)</small></strong></div>
-          <div><span>SOURCE TIMEZONE</span><strong>{source.source_timezone}</strong></div>
-          <div><span>METRIC VERSION</span><strong>{source.metric_version}</strong></div>
-          <div><span>BUSINESS TIMEZONE</span><strong>Asia/Kolkata</strong></div>
-        </div>
-        {source.source_timezone === "UNSPECIFIED" && <p className="provenance-note">Source timestamps are preserved as source-local values; no timezone conversion was applied.</p>}
-      </div>
-    </section>
-  );
-}
-
 function AssistantPage({ user }: { user: CurrentUser }) {
+  const canUseSimulations = user.role === "ADMIN" || user.role === "OPS_MANAGER";
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
   const [draft, setDraft] = useState("");
-  const [dataMode, setDataMode] = useState<"HISTORICAL" | "SIMULATED" | "COMBINED">("HISTORICAL");
+  const [startDate, setStartDate] = useState("");
+  const [endDateExclusive, setEndDateExclusive] = useState("");
+  const [dataMode, setDataMode] = useState<"HISTORICAL" | "SIMULATED" | "COMBINED">(
+    canUseSimulations ? "SIMULATED" : "HISTORICAL",
+  );
   const [simulationRuns, setSimulationRuns] = useState<SimulationRun[]>([]);
   const [simulationRunId, setSimulationRunId] = useState("");
   const [simulationRunsError, setSimulationRunsError] = useState("");
@@ -412,7 +371,9 @@ function AssistantPage({ user }: { user: CurrentUser }) {
   const [investigationResults, setInvestigationResults] = useState<
     Record<string, { status: string; report?: InvestigationReport; error?: string }>
   >({});
-  const canUseSimulations = user.role === "ADMIN" || user.role === "OPS_MANAGER";
+  const [savedIncidents, setSavedIncidents] = useState<Record<string, string>>({});
+  const [incidentSaving, setIncidentSaving] = useState<string | null>(null);
+  const [incidentActions, setIncidentActions] = useState<Record<string, string>>({});
 
   useEffect(() => {
     if (!canUseSimulations) return;
@@ -528,6 +489,18 @@ function AssistantPage({ user }: { user: CurrentUser }) {
   const sendMessage = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selectedId || !draft.trim()) return;
+    if (Boolean(startDate) !== Boolean(endDateExclusive)) {
+      setError("Choose both dates, or leave both blank to use the full available period.");
+      return;
+    }
+    if (startDate && endDateExclusive) {
+      const start = Date.parse(`${startDate}T00:00:00Z`);
+      const end = Date.parse(`${endDateExclusive}T00:00:00Z`);
+      if (end <= start || (end - start) / 86_400_000 > 366) {
+        setError("The end date must follow the start date, and a period can be at most 366 days.");
+        return;
+      }
+    }
     setSaving(true);
     setError("");
     try {
@@ -537,6 +510,8 @@ function AssistantPage({ user }: { user: CurrentUser }) {
           content: draft,
           data_mode: dataMode,
           simulation_run_id: dataMode === "HISTORICAL" ? null : simulationRunId,
+          start_date: startDate || null,
+          end_date_exclusive: endDateExclusive || null,
         }),
       });
       setMessages((items) => [...items, saved]);
@@ -555,6 +530,35 @@ function AssistantPage({ user }: { user: CurrentUser }) {
       setError(reason instanceof Error ? reason.message : "Your message could not be saved.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const saveIncident = async (investigationId: string, report: InvestigationReport) => {
+    setIncidentSaving(investigationId);
+    setError("");
+    try {
+      const domains = [...new Set(report.findings.map((finding) => finding.domain))]
+        .filter((domain) => domain !== "GENERAL" && domain !== "MEMORY").slice(0, 5);
+      const payload = {
+        investigation_id: investigationId,
+        title: report.question.slice(0, 200) || "Business investigation",
+        summary: `${report.question}\n\n${report.executive_summary}\n\nActions taken or follow-up: ${incidentActions[investigationId]?.trim()}`.slice(0, 8000),
+        domains: domains.length ? domains : ["GENERAL"],
+        record_origins: report.data_mode === "COMBINED" ? ["HISTORICAL", "SIMULATED"] : [report.data_mode],
+        simulation_run_id: report.data_mode === "HISTORICAL" ? null : report.simulation_run_id,
+        period_start: report.period_start,
+        period_end: report.period_end_exclusive,
+        root_cause_classification: "UNKNOWN",
+        outcome_status: "NOT_MEASURED",
+      };
+      const result = await apiRequest<{ incident_id: string }>("/incidents/learn", {
+        method: "POST", body: JSON.stringify(payload),
+      });
+      setSavedIncidents((current) => ({ ...current, [investigationId]: result.incident_id }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Incident could not be saved to memory.");
+    } finally {
+      setIncidentSaving(null);
     }
   };
 
@@ -587,7 +591,7 @@ function AssistantPage({ user }: { user: CurrentUser }) {
                   const status = result?.status || String(message.metadata.investigation_workflow || "");
                   const statusLabel = status === "QUEUED" ? "Investigation queued…"
                     : status === "RUNNING" ? "Investigating…"
-                      : status === "COMPLETED" ? "Investigation complete"
+                      : status === "COMPLETED" ? "Answer ready"
                         : status === "FAILED" || status === "CANCELLED" ? `Investigation ${status.toLowerCase()}: ${result?.error || "see investigation status"}`
                           : status === "UNAVAILABLE" ? `Investigation status unavailable: ${result?.error || "try refreshing"}`
                             : status === "NOT_CONFIGURED" ? "Saved only · no investigation was started for this older message"
@@ -602,68 +606,97 @@ function AssistantPage({ user }: { user: CurrentUser }) {
                           <small className="message-mode">{message.metadata.data_mode}{typeof message.metadata.simulation_run_id === "string" ? ` · run ${message.metadata.simulation_run_id}` : ""}</small>
                         )}
                         {statusLabel && <small className="message-status">{statusLabel}</small>}
-                        {result?.report && (
+                        {investigationId && result?.report && (
                           <div className="investigation-result">
-                            <strong>Ops Brain investigation</strong>
-                            <div className="report-context">
-                              <span>{result.report.intent.replaceAll("_", " ")}</span>
-                              <span>{result.report.data_mode}{result.report.simulation_run_id ? ` · run ${result.report.simulation_run_id}` : ""}</span>
-                              <span>{result.report.period_start} to {result.report.period_end_exclusive} · {result.report.business_timezone}</span>
-                              <span>Sources: {result.report.source_coverage.join(", ") || "none"}</span>
-                            </div>
-                            <p>{result.report.executive_summary}</p>
-                            {result.report.findings.map((finding) => (
-                              <div className="investigation-finding" key={finding.finding_id}>
-                                <span>{finding.domain} · {finding.classification} · confidence {(finding.confidence * 100).toFixed(0)}%</span>
-                                <p>{finding.statement}</p>
-                                {finding.metrics.length > 0 && (
-                                  <details className="report-metrics">
-                                    <summary>Measured values ({finding.metrics.length})</summary>
-                                    <div className="report-metric-list">
-                                      {finding.metrics.map((metric, index) => (
-                                        <div className="report-metric" key={`${metric.metric_name}-${metric.period_start}-${index}`}>
-                                          <span>{metric.metric_name.replaceAll("_", " ")}</span>
-                                          <strong>{metric.value}{metric.currency ? ` ${metric.currency}` : metric.unit ? ` ${metric.unit}` : ""}</strong>
-                                          <small>{metric.period_start || ""}{metric.period_end_exclusive ? ` to ${metric.period_end_exclusive}` : ""}{Object.entries(metric.dimensions).map(([key, value]) => ` · ${key}: ${value}`).join("")}</small>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  </details>
-                                )}
-                                {finding.evidence.length > 0 && (
-                                  <details className="report-evidence">
-                                    <summary>Evidence ({finding.evidence.length})</summary>
-                                    {finding.evidence.map((item) => (
-                                      <div className="evidence-item" key={item.evidence_id}>
-                                        <strong>{item.record_type}</strong>
-                                        <small>Evidence: {item.evidence_id}</small>
-                                        <small>{item.source_dataset || "Source not specified"}{item.record_origin.length ? ` · ${item.record_origin.join(", ")}` : ""}{item.currency ? ` · ${item.currency}` : ""}{item.unit ? ` · ${item.unit}` : ""}</small>
-                                        {(item.period_start || item.period_end_exclusive) && <small>Period: {item.period_start || "—"} to {item.period_end_exclusive || "—"}</small>}
-                                        {item.metric_version && <small>Metric version: {item.metric_version}</small>}
-                                        {item.aggregate_query && <small>{item.aggregate_query}</small>}
-                                        {item.source_provenance.length > 0 && <small>Provenance: {item.source_provenance.map((source) => [source.dataset_version_id, source.ingestion_batch_id].filter(Boolean).join(" / ")).join("; ")}</small>}
-                                        {item.limitations.length > 0 && <small>Limits: {item.limitations.join("; ")}</small>}
-                                      </div>
-                                    ))}
-                                  </details>
-                                )}
-                                {finding.limitations.length > 0 && <small className="investigation-limitations">Limits: {finding.limitations.join("; ")}</small>}
-                              </div>
-                            ))}
-                            {result.report.root_cause_assessment.candidate_causes.length > 0 && (
-                              <section className="report-section"><h4>Cause assessment</h4>{result.report.root_cause_assessment.candidate_causes.map((candidate, index) => <p key={`${candidate.classification}-${index}`}><strong>{candidate.classification}:</strong> {candidate.cause} <small>{candidate.confidence_explanation}</small>{candidate.supporting_evidence_ids.length > 0 && <small>Supporting evidence: {candidate.supporting_evidence_ids.join(", ")}</small>}{candidate.contradictory_evidence_ids.length > 0 && <small>Contradictory evidence: {candidate.contradictory_evidence_ids.join(", ")}</small>}{candidate.limitations.length > 0 && <small>Limits: {candidate.limitations.join("; ")}</small>}</p>)}</section>
+                            <strong>Answer</strong>
+                            {result.report.agents_consulted.length > 0 && (
+                              <p className="answer-agents">Investigated by: {result.report.agents_consulted.map(readableDomain).join(", ")}{result.report.additional_investigation_cycles > 0 ? ` · reflection added ${result.report.additional_investigation_cycles} follow-up check(s)` : ""}</p>
                             )}
-                            {result.report.cross_domain_relationships.length > 0 && (
-                              <section className="report-section"><h4>Cross-domain relationships</h4><ul>{result.report.cross_domain_relationships.map((relationship) => <li key={relationship}>{relationship}</li>)}</ul></section>
+                            <details className="answer-details">
+                              <summary>Agent workflow details ({(result.report.agent_activity ?? []).length} steps)</summary>
+                              {(result.report.agent_activity ?? []).length > 0 ? (
+                                <div className="agent-activity-list">
+                                  {result.report.agent_activity.map((activity) => (
+                                    <p key={`${activity.agent_name}-${activity.iteration}`}>
+                                      <strong>{activity.agent_name.replaceAll("_", " ")}:</strong> {agentActivityText(activity)}
+                                    </p>
+                                  ))}
+                                </div>
+                              ) : (
+                                <p className="investigation-limitations">This backend response did not include per-agent activity details.</p>
+                              )}
+                            </details>
+                            {result.report.findings.map((finding) => (
+                              <section className="answer-point" key={finding.finding_id}>
+                                <h4>{readableDomain(finding.domain)}</h4>
+                                <p>{plainFindingText(finding)}</p>
+                                <FindingVisuals finding={finding} />
+                              </section>
+                            ))}
+                            {result.report.root_cause_assessment.candidate_causes.some((cause) => cause.classification === "UNKNOWN") && (
+                              <p className="answer-cause">I can’t confirm what caused this from the available data.</p>
                             )}
                             {result.report.recommendations.length > 0 && (
-                              <section className="report-section"><h4>Recommendations</h4>{result.report.recommendations.map((recommendation) => <article className="report-recommendation" key={recommendation.recommendation_id}><strong>{recommendation.guidance}</strong><p>{recommendation.rationale}</p><small>Expected impact: {recommendation.expected_impact}</small>{recommendation.risks.length > 0 && <small>Risks: {recommendation.risks.join("; ")}</small>}{recommendation.prerequisites.length > 0 && <small>Prerequisites: {recommendation.prerequisites.join("; ")}</small>}</article>)}</section>
+                              <section className="answer-next">
+                                <h4>What you could do next</h4>
+                                {result.report.recommendations.map((recommendation) => <p key={recommendation.recommendation_id}>{recommendation.guidance}</p>)}
+                              </section>
                             )}
-                            {result.report.proposed_action_references.length > 0 && <section className="report-section"><h4>Proposed action references</h4><ul>{result.report.proposed_action_references.map((reference) => <li key={reference}>{reference}</li>)}</ul></section>}
-                            {result.report.missing_information.length > 0 && (
-                              <small className="investigation-limitations">Still needed: {result.report.missing_information.join("; ")}</small>
+                            {canUseSimulations && (
+                              <div className="incident-memory-save">
+                                {savedIncidents[investigationId] ? (
+                                  <small>Saved to Incident memory · outcome not measured</small>
+                                ) : (
+                                  <>
+                                    <label className="field-label" htmlFor={`incident-actions-${investigationId}`}>Actions taken or follow-up</label>
+                                    <textarea id={`incident-actions-${investigationId}`} className="form-textarea" maxLength={4000}
+                                      placeholder="Describe what was actually done. If no action has been taken, say so."
+                                      value={incidentActions[investigationId] || ""}
+                                      onChange={(event) => setIncidentActions((current) => ({ ...current, [investigationId]: event.target.value }))} />
+                                    <button className="secondary-button" disabled={incidentSaving === investigationId || !incidentActions[investigationId]?.trim()}
+                                      onClick={() => void saveIncident(investigationId, result.report!)}>
+                                      {incidentSaving === investigationId ? "Saving incident…" : "Save incident and actions"}
+                                    </button>
+                                  </>
+                                )}
+                              </div>
                             )}
-                            {(result.report.assumptions.length > 0 || result.report.limitations.length > 0) && <details className="report-evidence"><summary>Report assumptions and limits</summary>{result.report.assumptions.map((assumption) => <small key={assumption}>Assumption: {assumption}</small>)}{result.report.limitations.map((limitation) => <small key={limitation}>Limit: {limitation}</small>)}</details>}
+                            <details className="report-evidence answer-details">
+                              <summary>See supporting details</summary>
+                              <div className="report-context">
+                                <span>{result.report.data_mode === "SIMULATED" ? "Sample data" : result.report.data_mode === "COMBINED" ? "Combined data" : "Historical data"}</span>
+                                <span>{result.report.period_start} to {result.report.period_end_exclusive}</span>
+                                <span>{result.report.business_timezone}</span>
+                                <span>Sources: {result.report.source_coverage.map((source) => source.includes("novamart") ? "NovaMart sample" : source).join(", ") || "none"}</span>
+                              </div>
+                              <p>{result.report.executive_summary}</p>
+                              {result.report.findings.map((finding) => (
+                                <details className="report-evidence" key={`details-${finding.finding_id}`}>
+                                  <summary>{readableDomain(finding.domain)} details</summary>
+                                  <p>{finding.statement}</p>
+                                  {finding.metrics.map((metric, index) => (
+                                    <div className="report-metric" key={`${metric.metric_name}-${index}`}>
+                                      <span>{metric.metric_name.replaceAll("_", " ")}</span>
+                                      <strong>{metric.value}{metric.currency ? ` ${metric.currency}` : metric.unit ? ` ${metric.unit}` : ""}</strong>
+                                      <small>{metric.period_start || ""}{metric.period_end_exclusive ? ` to ${metric.period_end_exclusive}` : ""}{Object.entries(metric.dimensions).map(([key, value]) => ` · ${key}: ${value}`).join("")}</small>
+                                    </div>
+                                  ))}
+                                  {finding.evidence.map((item) => (
+                                    <div className="evidence-item" key={item.evidence_id}>
+                                      <strong>{item.record_type}</strong>
+                                      <small>{item.source_dataset || "Source not specified"} · {item.record_origin.join(", ")}</small>
+                                      <small>Evidence ID: {item.evidence_id}</small>
+                                      {item.aggregate_query && <small>{item.aggregate_query}</small>}
+                                      {item.limitations.length > 0 && <small>Limits: {item.limitations.join("; ")}</small>}
+                                    </div>
+                                  ))}
+                                  {finding.limitations.map((limitation) => <small className="investigation-limitations" key={limitation}>{limitation}</small>)}
+                                </details>
+                              ))}
+                              {result.report.root_cause_assessment.candidate_causes.map((candidate, index) => <p key={`cause-${index}`}>{readableCause(candidate.classification, candidate.cause)} <small>{candidate.confidence_explanation}</small></p>)}
+                              {result.report.missing_information.length > 0 && <small className="investigation-limitations">More information needed: {result.report.missing_information.join("; ")}</small>}
+                              {result.report.limitations.map((limitation) => <small key={limitation}>Limit: {limitation}</small>)}
+                            </details>
                           </div>
                         )}
                       </div>
@@ -674,7 +707,7 @@ function AssistantPage({ user }: { user: CurrentUser }) {
               {notice && <div className="notice-bar"><span>✓</span>{notice}</div>}
               {error && <div className="inline-error assistant-error">{error}</div>}
               <form className="composer" onSubmit={(event) => void sendMessage(event)}>
-                <textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Ask a question about your operation…" rows={3} maxLength={10_000} />
+                <textarea value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="What would you like to know about the business?" rows={3} maxLength={10_000} />
                 <div className="composer-controls">
                   <label className="field-label" htmlFor="assistant-data-mode">Data mode</label>
                   <select id="assistant-data-mode" className="form-select" value={dataMode} onChange={(event) => setDataMode(event.target.value as "HISTORICAL" | "SIMULATED" | "COMBINED")}>
@@ -682,6 +715,13 @@ function AssistantPage({ user }: { user: CurrentUser }) {
                     <option value="SIMULATED" disabled={!canUseSimulations}>Simulation only</option>
                     <option value="COMBINED" disabled={!canUseSimulations}>Historical + simulation</option>
                   </select>
+                  <div className="date-range-control">
+                    <label className="field-label" htmlFor="assistant-start-date">Start date</label>
+                    <input id="assistant-start-date" className="form-input" type="date" value={startDate} onChange={(event) => setStartDate(event.target.value)} />
+                    <label className="field-label" htmlFor="assistant-end-date">End date (exclusive)</label>
+                    <input id="assistant-end-date" className="form-input" type="date" value={endDateExclusive} min={startDate || undefined} onChange={(event) => setEndDateExclusive(event.target.value)} />
+                    <small>Leave both blank to search all available dates.</small>
+                  </div>
                   {dataMode !== "HISTORICAL" && (
                     <>
                       <label className="field-label" htmlFor="assistant-simulation-run">Completed simulation run</label>
@@ -694,7 +734,7 @@ function AssistantPage({ user }: { user: CurrentUser }) {
                     </>
                   )}
                 </div>
-                <div className="composer-footer"><span><span className="composer-lock">⌑</span> Private history · {dataMode} investigation</span><button className="primary-button" disabled={saving || !draft.trim() || (dataMode !== "HISTORICAL" && !simulationRunId)}>{saving ? "Starting…" : "Investigate"}<span>↑</span></button></div>
+                <div className="composer-footer"><span><span className="composer-lock">⌑</span> Private history · {dataMode} investigation</span><button className="primary-button" disabled={saving || !draft.trim() || (dataMode !== "HISTORICAL" && !simulationRunId)}>{saving ? "Sending…" : "Ask"}<span>↑</span></button></div>
               </form>
             </>
                 )}
@@ -704,9 +744,164 @@ function AssistantPage({ user }: { user: CurrentUser }) {
   );
 }
 
+function plainFindingText(finding: InvestigationReport["findings"][number]): string {
+  const statement = finding.statement;
+  const novamartSales = statement.match(
+    /From (\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2}), EPAM Store had ([\d,]+) orders, including ([\d,]+) paid orders\. Paid sales before refunds were ([A-Z]{3}) ([\d,.]+); after ([A-Z]{3}) ([\d,.]+) in successful refunds, net sales were ([A-Z]{3}) ([\d,.]+)/i,
+  );
+  if (finding.domain === "SALES" && novamartSales) {
+    return `From ${novamartSales[1]} to ${novamartSales[2]}, the store had ${novamartSales[3]} orders and ${novamartSales[4]} paid orders. Paid sales were ${novamartSales[5]} ${novamartSales[6]} before refunds and ${novamartSales[9]} ${novamartSales[10]} after refunds. This is sales, not profit.`;
+  }
+
+  const inventory = statement.match(
+    /The latest stock snapshot \(([^)]+)\) has ([\d,]+) units across ([\d,]+) product and warehouse checks\. ([\d,]+) checks are at or below their reorder level, and ([\d,]+) purchase orders arrived late\.(.*)/i,
+  );
+  if (finding.domain === "INVENTORY" && inventory) {
+    return `In the latest stock check on ${inventory[1]}, ${inventory[4]} product/warehouse checks were at or below their reorder levels, and ${inventory[5]} purchase orders arrived late.${inventory[6]} The dataset does not measure lost demand.`;
+  }
+
+  const novamartMarketing = statement.match(
+    /Campaigns recorded ([\d,]+) impressions, ([\d,]+) clicks and ([\d,]+) conversions, spending ([A-Z]{3}) ([\d,.]+) for ([A-Z]{3}) ([\d,.]+) in attributed sales \(ROAS ([^)]+)\)\.(.*)/i,
+  );
+  if (finding.domain === "MARKETING" && novamartMarketing) {
+    return `Campaigns had ${novamartMarketing[1]} views, ${novamartMarketing[2]} clicks and ${novamartMarketing[3]} conversions. They spent ${novamartMarketing[4]} ${novamartMarketing[5]}, with ${novamartMarketing[6]} ${novamartMarketing[7]} in sales linked to campaigns (ROAS ${novamartMarketing[8]}). Linked sales do not prove the campaign caused them.${novamartMarketing[9]}`;
+  }
+
+  const payments = statement.match(
+    /There were ([\d,]+) payment attempts in this period; ([\d,]+) failed, a ([\d.]+|not available)% failure rate\. ([\d,]+) orders had more than one attempt\.(.*)/i,
+  );
+  if (finding.domain === "PAYMENTS" && payments) {
+    return `${payments[1]} payments were attempted and ${payments[2]} failed (${payments[3]}%). ${payments[4]} orders had more than one attempt.${payments[5]} A failure reason alone cannot confirm the root cause.`;
+  }
+
+  const customerSignals = statement.match(
+    /Customers opened ([\d,]+) support tickets and left ([\d,]+) reviews, with an average rating of ([\d.]+|not available) out of 5\. There were ([\d,]+) low-rated reviews and ([\d,]+) successful defective-product refunds totalling ([A-Z]{3}) ([\d,.]+)/i,
+  );
+  if (finding.domain === "SUPPORT" && customerSignals) {
+    return `Customers sent ${customerSignals[1]} support tickets and left ${customerSignals[2]} reviews, averaging ${customerSignals[3]} out of 5. There were ${customerSignals[4]} low reviews and ${customerSignals[5]} successful defect refunds totalling ${customerSignals[6]} ${customerSignals[7]}.`;
+  }
+
+  const sales = statement.match(
+    /recorded ([\d,]+) orders, ([\d,]+) delivered orders, and ([A-Z]{3}) ([\d,.]+) delivered item GMV/i,
+  );
+  if (finding.domain === "SALES" && sales) {
+    return `There were ${sales[1]} orders, and ${sales[2]} were delivered. Sales from delivered items were ${sales[3]} ${sales[4]} after discounts, before costs.`;
+  }
+
+  const stock = statement.match(
+    /contains ([\d,]+) inventory snapshots, ([\d,]+) zero-on-hand product\/warehouse snapshots, and ([\d,]+) source-reported unfulfilled demand units/i,
+  );
+  if (finding.domain === "INVENTORY" && stock) {
+    return `The sample includes ${stock[1]} stock checks, with ${stock[2]} showing an item out of stock. The dataset does not measure unmet demand, so it cannot tell us how many sales may have been lost.`;
+  }
+
+  const marketing = statement.match(
+    /recorded ([\d,]+) impressions, ([\d,]+) clicks, ([\d,]+) conversions, ([A-Z]{3}) ([\d,.]+) spend, ([A-Z]{3}) ([\d,.]+) source-attributed revenue/i,
+  );
+  if (finding.domain === "MARKETING" && marketing) {
+    return `Campaigns had ${marketing[1]} views and ${marketing[2]} clicks, leading to ${marketing[3]} conversions. They spent ${marketing[4]} ${marketing[5]}, and ${marketing[6]} ${marketing[7]} in sales were attributed to them. This attribution does not prove the campaigns caused those sales.`;
+  }
+
+  const support = statement.match(
+    /has ([\d,]+) support tickets, ([\d,]+) product reviews \(average rating ([\d.]+)\/5\), and ([\d,]+) refunds totalling ([A-Z]{3}) ([\d,.]+); ([\d,]+) failed payment attempts; and ([\d,]+) discounted orders with ([A-Z]{3}) ([\d,.]+) discounts/i,
+  );
+  if (finding.domain === "SUPPORT" && support) {
+    return `We saw ${support[1]} support requests and ${support[2]} reviews, averaging ${support[3]} out of 5. There were ${support[4]} refunds totalling ${support[5]} ${support[6]}, plus ${support[7]} failed payment attempts. ${support[8]} orders used discounts totalling ${support[9]} ${support[10]}.`;
+  }
+
+  return statement
+    .replaceAll("novamart-synthetic-v1", "NovaMart sample data")
+    .replaceAll("delivered item GMV", "sales from delivered items")
+    .replaceAll("source-attributed revenue", "sales linked to campaigns")
+    .replaceAll("conversion per click", "conversions per click")
+    .replaceAll("CTR", "click rate")
+    .replaceAll("zero-on-hand product/warehouse snapshots", "out-of-stock checks")
+    .replaceAll("source-reported unfulfilled demand units", "reported unmet demand")
+    .replaceAll("The selected simulation run", "This sample");
+}
+
+function FindingVisuals({ finding }: { finding: InvestigationReport["findings"][number] }) {
+  const rows = finding.metrics.filter((metric) =>
+    ["delivered_category_sales", "delivered_product_sales", "refund_amount", "product_review_count", "product_average_rating", "delivered_monthly_sales", "delivered_yearly_sales"].includes(metric.metric_name),
+  );
+  if (!rows.length) return null;
+  const metricName = rows[0].metric_name;
+  if (metricName === "delivered_monthly_sales" || metricName === "delivered_yearly_sales") {
+    const max = Math.max(...rows.map((item) => Number(item.value)), 1);
+    return (
+      <div className="sales-trend-chart" role="img" aria-label="Delivered item sales by month">
+        {rows.map((item) => (
+          <div className="sales-trend-row" key={item.dimensions.month || item.dimensions.year}>
+            <span>{item.dimensions.month || item.dimensions.year}</span>
+            <div className="sales-trend-track"><i style={{ width: `${Math.max(Number(item.value) / max * 100, 2)}%` }} /></div>
+            <strong>{item.currency} {item.value}</strong>
+            <small>{item.dimensions.orders} orders{item.dimensions.fully_covered === "True" ? " · full month" : item.dimensions.fully_covered === "False" ? " · partial month" : ""}</small>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  const columns = metricName === "delivered_category_sales"
+    ? ["category", "orders", "share_pct"]
+    : metricName === "product_review_count" || metricName === "product_average_rating"
+      ? ["product", "product_id"]
+    : metricName === "refund_amount"
+      ? ["product", "product_id", "category", "refund_count"]
+      : ["product", "product_id", "category", "quantity", "orders", "share_pct"];
+  return (
+    <div className="answer-table-wrap">
+      <table className="answer-table">
+        <thead><tr><th>Rank</th>{columns.map((column) => <th key={column}>{column.replaceAll("_", " ")}</th>)}<th>{metricName === "product_review_count" ? "Review count" : metricName === "product_average_rating" ? "Average rating" : "Sales / refunds"}</th></tr></thead>
+        <tbody>{rows.map((item, index) => (
+          <tr key={`${item.metric_name}-${item.dimensions.product_id || item.dimensions.category}`}>
+            <td>{index + 1}</td>
+            {columns.map((column) => <td key={column}>{item.dimensions[column] || "—"}</td>)}
+            <td>{metricName === "product_review_count" ? item.value : metricName === "product_average_rating" ? `${item.value}/5 · ${item.dimensions.review_count} reviews` : `${item.currency} ${item.value}`}{item.dimensions.share_pct ? ` (${item.dimensions.share_pct}%)` : ""}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </div>
+  );
+}
+
+function readableDomain(domain: string): string {
+  return ({ SALES: "Sales", INVENTORY: "Stock", MARKETING: "Campaigns", PAYMENTS: "Payments", SUPPORT: "Customer feedback", MEMORY: "Incident memory", GENERAL: "General" } as Record<string, string>)[domain]
+    || "Business update";
+}
+
+function agentActivityText(activity: InvestigationReport["agent_activity"][number]): string {
+  const output = activity.output_summary;
+  if (activity.agent_name === "SUPERVISOR") {
+    const domains = Array.isArray(output.domains_routed) ? output.domains_routed.join(", ") : "no specialist domains";
+    return `Routed the investigation to ${domains}.`;
+  }
+  if (activity.agent_name.endsWith("_AGENT")) {
+    return `Returned ${String(output.finding_count ?? 0)} finding(s) with ${String(output.evidence_count ?? 0)} evidence reference(s).`;
+  }
+  if (activity.agent_name === "REFLECTION") {
+    const missing = Array.isArray(output.missing_evidence) ? output.missing_evidence.length : 0;
+    return `${output.sufficient_evidence ? "Evidence review complete" : `${missing} evidence gap(s) recorded`}. ${String(output.reason ?? "")}`;
+  }
+  if (activity.agent_name === "ROOT_CAUSE_ANALYSIS") {
+    return `Assessed ${String(output.candidate_count ?? 0)} candidate cause(s).`;
+  }
+  if (activity.agent_name === "ACTION_PLANNING") {
+    return `Prepared ${String(output.recommendation_count ?? 0)} recommendation(s); this step does not execute actions.`;
+  }
+  return activity.status.toLowerCase();
+}
+
+function readableCause(classification: string, cause: string): string {
+  if (classification === "UNKNOWN") return "I can't confirm what caused this from the available data.";
+  if (classification === "POSSIBLE_CONTRIBUTOR") return `One possible factor is: ${cause}`;
+  if (classification === "SUPPORTED_ROOT_CAUSE") return `The evidence points to: ${cause}`;
+  return cause;
+}
+
 function SimulationsPage() {
   const [scenarios, setScenarios] = useState<SimulationScenario[]>([]);
   const [runs, setRuns] = useState<SimulationRun[]>([]);
+  const [catalog, setCatalog] = useState<SimulationCatalog | null>(null);
   const [seed, setSeed] = useState(42);
   const [selectedScenario, setSelectedScenario] = useState("");
   const [busy, setBusy] = useState(false);
@@ -716,12 +911,14 @@ function SimulationsPage() {
   const load = useCallback(async () => {
     setError("");
     try {
-      const [scenarioResult, runResult] = await Promise.all([
+      const [scenarioResult, runResult, catalogResult] = await Promise.all([
         apiRequest<SimulationScenario[]>("/simulations/scenarios"),
         apiRequest<SimulationRun[]>("/simulations/runs"),
+        apiRequest<SimulationCatalog>("/simulations/catalog"),
       ]);
       setScenarios(scenarioResult);
       setRuns(runResult);
+      setCatalog(catalogResult);
       setSelectedScenario((current) => current || scenarioResult[0]?.id || "");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Simulation data could not be loaded.");
@@ -736,19 +933,25 @@ function SimulationsPage() {
     setNotice("");
     const stamp = new Date().toISOString().slice(0, 10).replaceAll("-", "");
     try {
+      const sourceProduct = catalog?.products[0];
+      if (!catalog?.available || !sourceProduct) {
+        throw new Error("Load the NovaMart dataset before creating a linked scenario.");
+      }
+      const stockLocation = sourceProduct.stock_locations[0];
+      const sourceCampaign = catalog.campaigns[0];
       const scenario = await apiRequest<SimulationScenario>("/simulations/scenarios", {
         method: "POST",
         body: JSON.stringify({
           scenario_key: `starter-${stamp}-${Math.floor(Math.random() * 10_000)}`,
-          name: "Stock pressure and campaign pause",
-          description: "A deterministic demonstration scenario with inventory, marketing, and synthetic support signals.",
+          name: `Stock pressure: ${sourceProduct.name}`,
+          description: "A deterministic what-if scenario linked to NovaMart product, warehouse, and campaign records.",
           scenario_version: "v1",
           configuration: {
             start_date: new Date().toISOString().slice(0, 10),
             duration_days: 7,
-            currency: "BRL",
-            products: [{ product_key: "demo-product-1", unit_price: "49.90", opening_stock: 24, reorder_level: 8, max_daily_demand: 9 }],
-            campaigns: [{ campaign_key: "demo-campaign-1", channel: "email", daily_impressions: 1600, click_rate_bps: 850, conversion_rate_bps: 600, spend_per_day: "35.00", pause_on_day: 3 }],
+            currency: catalog.currency,
+            products: [{ product_key: `novamart-${sourceProduct.id}`, source_product_id: sourceProduct.id, source_warehouse_id: stockLocation?.warehouse_id ?? null, unit_price: sourceProduct.price, opening_stock: stockLocation?.quantity_on_hand ?? 24, reorder_level: stockLocation?.reorder_level ?? 8, max_daily_demand: 9 }],
+            campaigns: sourceCampaign ? [{ campaign_key: `novamart-${sourceCampaign.id}`, source_campaign_id: sourceCampaign.id, channel: sourceCampaign.channel, daily_impressions: 1600, click_rate_bps: 850, conversion_rate_bps: 600, spend_per_day: "35.00", pause_on_day: 3 }] : [],
             tickets_per_day: 1,
             support_categories: ["delivery", "quality", "refund"],
           },
@@ -786,7 +989,7 @@ function SimulationsPage() {
   return (
     <>
       <PageHeading eyebrow="SIMULATION LAB" title="Test a scenario safely." description="Build reproducible synthetic operations data without changing historical records." action={<span className="data-badge simulated-badge">SIMULATED ONLY</span>} />
-      <div className="simulation-disclaimer"><span>✳</span><div><strong>Isolated by design</strong><p>Each run has its own seed, event lineage and scenario version. Simulated events never modify Olist history.</p></div></div>
+      <div className="simulation-disclaimer"><span>✳</span><div><strong>Isolated by design</strong><p>Each run has its own seed, event lineage and scenario version. NovaMart records are synthetic and stay isolated from historical records.</p></div></div>
       {error && <div className="inline-error page-error">{error}</div>}
       {notice && <div className="notice-bar page-notice"><span>✓</span>{notice}</div>}
       <div className="simulation-grid">
@@ -967,6 +1170,121 @@ function ActionsPage({ user }: { user: CurrentUser }) {
         </section>
       </div>
     </>
+  );
+}
+
+function MemoryPage() {
+  const [incidents, setIncidents] = useState<IncidentHistoryItem[]>([]);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const refreshIncidents = async () => {
+    try {
+      const result = await apiRequest<IncidentHistoryItem[]>("/incidents");
+      setIncidents(result);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Incident history could not be refreshed.");
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<IncidentHistoryItem[]>("/incidents")
+      .then((result) => { if (active) setIncidents(result); })
+      .catch((reason: unknown) => {
+        if (active) setError(reason instanceof Error ? reason.message : "Incident history could not be loaded.");
+      });
+    return () => { active = false; };
+  }, []);
+
+  return (
+    <>
+      <PageHeading eyebrow="LONG-TERM MEMORY" title="Incident history" description="Review what was learned before and whether an outcome was measured." />
+      {error && <div className="inline-error page-error">{error}</div>}
+      {notice && <div className="notice-bar page-notice">{notice}</div>}
+      {incidents.length === 0 && !error ? (
+        <section className="surface-card empty-state-card">
+          <h2>No incidents saved yet</h2>
+          <p>When an operator saves an investigation as an incident, its evidence and measured outcomes will appear here.</p>
+        </section>
+      ) : (
+        <div className="memory-list">
+          {incidents.map((incident) => (
+            <article className="surface-card memory-card" key={incident.id}>
+              <div className="section-title">
+                <div><span className="eyebrow">{incident.severity} · {incident.status}</span><h2>{incident.title}</h2></div>
+                <span className="soft-count">{incident.root_cause_classification}</span>
+              </div>
+              <p>{incident.summary}</p>
+              {incident.root_cause_summary && <p><strong>Assessment:</strong> {incident.root_cause_summary}</p>}
+              <div className="memory-tags">{incident.domains.map((domain) => <span key={domain}>{domain}</span>)}{incident.record_origins.map((origin) => <span key={origin}>{origin}</span>)}</div>
+              <div className="outcome-list">
+                {incident.outcomes.map((outcome, index) => (
+                  <div key={`${outcome.status}-${index}`}><strong>{outcome.status === "MEASURED" ? "Measured outcome" : "Outcome not measured"}</strong><span>{outcome.measured_outcome ? JSON.stringify(outcome.measured_outcome) : "No improvement is claimed without a recorded measurement."}</span></div>
+                ))}
+              </div>
+              <MeasuredOutcomeForm incidentId={incident.id} onSaved={async () => {
+                await refreshIncidents();
+                setNotice(`Measured outcome recorded for “${incident.title}”.`);
+              }} />
+              <small>{incident.period_start && incident.period_end ? `${incident.period_start} to ${incident.period_end} · ` : ""}{incident.created_at ? new Date(incident.created_at).toLocaleString() : ""}</small>
+            </article>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+function MeasuredOutcomeForm({ incidentId, onSaved }: { incidentId: string; onSaved: () => Promise<void> }) {
+  const [metric, setMetric] = useState("");
+  const [value, setValue] = useState("");
+  const [unit, setUnit] = useState("");
+  const [evidenceId, setEvidenceId] = useState("");
+  const [evidenceDescription, setEvidenceDescription] = useState("");
+  const [measuredAt, setMeasuredAt] = useState(() => {
+    const now = new Date();
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+  });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await apiRequest(`/incidents/${incidentId}/outcomes`, {
+        method: "POST",
+        body: JSON.stringify({
+          measured_outcome: { metric: metric.trim(), value: value.trim(), unit: unit.trim() },
+          evidence_refs: [{ evidence_id: evidenceId.trim(), description: evidenceDescription.trim() }],
+          measured_at: new Date(measuredAt).toISOString(),
+        }),
+      });
+      await onSaved();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The outcome could not be saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <details className="measured-outcome-editor">
+      <summary>Record measured outcome</summary>
+      <p>Use a measured result and an evidence ID from the report or source record. Recording this does not prove the action caused the result.</p>
+      <form onSubmit={(event) => void submit(event)}>
+        <label>Metric<input className="form-input" required maxLength={100} placeholder="net revenue" value={metric} onChange={(event) => setMetric(event.target.value)} /></label>
+        <label>Measured value<input className="form-input" required maxLength={100} placeholder="187417.60" value={value} onChange={(event) => setValue(event.target.value)} /></label>
+        <label>Unit<input className="form-input" required maxLength={50} placeholder="INR" value={unit} onChange={(event) => setUnit(event.target.value)} /></label>
+        <label>Evidence ID<input className="form-input" required maxLength={200} placeholder="Copy an Evidence ID from supporting details" value={evidenceId} onChange={(event) => setEvidenceId(event.target.value)} /></label>
+        <label>Evidence note<input className="form-input" maxLength={500} placeholder="Source report, date range, or record reference" value={evidenceDescription} onChange={(event) => setEvidenceDescription(event.target.value)} /></label>
+        <label>Measured at<input className="form-input" type="datetime-local" required value={measuredAt} onChange={(event) => setMeasuredAt(event.target.value)} /></label>
+        {error && <small className="inline-error">{error}</small>}
+        <button className="secondary-button" disabled={busy}>{busy ? "Saving outcome…" : "Save measured outcome"}</button>
+      </form>
+    </details>
   );
 }
 

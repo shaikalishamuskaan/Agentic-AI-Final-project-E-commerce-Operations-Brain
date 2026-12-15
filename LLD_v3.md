@@ -16,7 +16,7 @@ This document translates the HLD into implementable module boundaries, contracts
 
 - Modular monolith; one FastAPI application and a separate Temporal worker process.
 - Exactly `ADMIN`, `OPS_MANAGER`, `ANALYST` roles. No public registration.
-- Fictional Indian business uses INR and `Asia/Kolkata`; Olist remains Brazilian and BRL.
+- NovaMart v1 is synthetic prototype data for one fictional Indian store, in INR and `Asia/Kolkata`; never present it as real business history.
 - Record origin is `HISTORICAL` or `SIMULATED`; investigation mode is `HISTORICAL`, `SIMULATED` or `COMBINED`.
 - Conversations are private to owners; business records are shared subject to role permissions.
 - AI drafts/recommends; application services create proposals; a different authorized human approves; Temporal executes only simulated adapters.
@@ -236,7 +236,7 @@ Policy is checked at API, application service and action execution boundary. Res
 
 ## 6. Database design
 
-PostgreSQL is the authoritative structured store. The tables below are the logical model; actual Olist/source-specific columns are added only after inspecting licensed source files. Temporal internal persistence is not represented as application ORM tables. LangGraph checkpoint persistence uses a supported PostgreSQL integration with its own namespace/schema boundary.
+PostgreSQL is the authoritative structured store. The tables below are the logical model; source-specific columns are added only after inspecting and validating the selected archive. Temporal internal persistence is not represented as application ORM tables. LangGraph checkpoint persistence uses a supported PostgreSQL integration with its own namespace/schema boundary.
 
 ### 6.1 ER diagram
 
@@ -368,7 +368,7 @@ At minimum:
 
 ### 7.1 Dataset catalog and source selection
 
-The initial source shortlist is domain-based, not a pre-approved fixed set of files. Olist is the first historical commerce source. Additional inventory, marketing and support datasets are selected after checking schema, licensing, date coverage, geography, currency, privacy, duplicate quality and whether their records can be meaningfully mapped.
+NovaMart v1 is the only selected dataset. Its archive contains sales, inventory, marketing, support, payment, refund and review data. The license is unstated; the archive remains local until rights are verified. Additional sources require separate schema, license, coverage, privacy and mapping review.
 
 Dataset selection record must include:
 
@@ -464,7 +464,7 @@ Each scenario defines baseline, scenario version, business dates, seed, products
 
 ### 8.2 Currency contract
 
-Money values are Decimal plus ISO currency code. Olist values remain BRL. Simulated Indian business values are INR. Cross-currency comparison is prohibited unless a dated, sourced exchange-rate record is available and the report labels original currency, converted currency, rate source/date and calculation. No implicit conversion or summing mixed currencies.
+Money values are Decimal plus ISO currency code. NovaMart values are INR and describe synthetic prototype records only. Cross-currency comparison requires a dated, sourced exchange-rate record and explicit conversion details; the current selected source contains no second currency.
 
 ### 8.3 Metric definitions
 
@@ -1002,7 +1002,7 @@ This roadmap is deliberately inside LLD so only HLD.md and LLD.md are required d
 ### Phase 6 — Synthetic data and isolated simulation
 
 **Tasks:** scenario/version model; deterministic Python generators; Groq narrative enrichment activity; inventory/campaign/support generators; run isolation; simulated action effect tables; validation suite.  
-**Acceptance:** same seed/version reproduces data; every generated record has origin/scenario/run/generator metadata; run A cannot mutate run B; Olist remains immutable.  
+**Acceptance:** same seed/version reproduces data; every imported record has source/run provenance; run A cannot mutate run B; the imported NovaMart run is read-only.
 **Commit:** `feat: add reproducible business simulations`.
 
 ### Phase 7 — Frontend foundation and dashboards
@@ -1074,7 +1074,7 @@ Given an incident with a measured outcome, user asks “What did we do last time
 - [ ] HLD and LLD use the same stack and modular-monolith boundary.
 - [ ] Exactly three roles; no public registration; ADMIN bootstrap documented.
 - [ ] Conversation privacy and shared business-record policy implemented consistently.
-- [ ] India/INR/Asia-Kolkata and Brazil/BRL/Olist distinction is explicit.
+- [ ] NovaMart is clearly identified as synthetic, SIMULATED data for one store and a three-month period.
 - [ ] `record_origin` and `investigation.data_mode` are separate concepts.
 - [ ] Multi-source dataset discovery, licensing, raw preservation, staging, canonical mapping, AI enrichment, deterministic synthesis, validation, versioning and provenance are specified.
 - [ ] No unsupported cross-source joins or synthetic-as-historical claims.
