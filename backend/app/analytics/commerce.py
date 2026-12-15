@@ -63,9 +63,8 @@ def get_sales_summary(
 ) -> list[SalesSummary]:
     """Return independent currency/timezone aggregates; never combine currencies.
 
-    Period datetimes are naive source-local bounds. For Olist, the source schema
-    has no timezone information, so this function preserves that limitation.
-    GMV includes delivered order-item prices only and excludes freight. Order
+    Period datetimes are naive source-local bounds, interpreted in each source's
+    declared timezone. GMV includes delivered order-item prices and excludes freight. Order
     count includes every status; cancellation rate is canceled / all orders.
     """
     if period_start.tzinfo is not None or period_end_exclusive.tzinfo is not None:

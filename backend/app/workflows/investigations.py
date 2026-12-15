@@ -193,6 +193,7 @@ class InvestigationActivities:
         from app.database.models import AgentRun
 
         report_findings = report.get("findings")
+        activities = report.get("agent_activity", [])
         with self.session_factory() as session:
             run = session.scalar(
                 select(AgentRun).where(
@@ -212,9 +213,38 @@ class InvestigationActivities:
                 "finding_count": len(report_findings) if isinstance(report_findings, list) else 0,
                 "schema_version": report.get("schema_version"),
                 "source_coverage": report.get("source_coverage", []),
+                "agent_count": len(activities) if isinstance(activities, list) else 0,
             }
             run.completed_at = datetime.now(UTC)
             run.error_category = None
+            if isinstance(activities, list):
+                for activity_summary in activities:
+                    if not isinstance(activity_summary, dict):
+                        continue
+                    agent_name = activity_summary.get("agent_name")
+                    iteration = activity_summary.get("iteration", 0)
+                    if not isinstance(agent_name, str) or not isinstance(iteration, int):
+                        continue
+                    specialist_run = session.scalar(
+                        select(AgentRun).where(
+                            AgentRun.investigation_id == UUID(investigation_id),
+                            AgentRun.agent_name == agent_name,
+                            AgentRun.iteration == iteration,
+                        )
+                    )
+                    if specialist_run is None:
+                        specialist_run = AgentRun(
+                            investigation_id=UUID(investigation_id),
+                            agent_name=agent_name,
+                            status="COMPLETED",
+                            iteration=iteration,
+                        )
+                        session.add(specialist_run)
+                    specialist_run.status = str(activity_summary.get("status", "COMPLETED"))
+                    specialist_run.input_summary = activity_summary.get("input_summary", {})
+                    specialist_run.output_summary = activity_summary.get("output_summary", {})
+                    specialist_run.completed_at = datetime.now(UTC)
+                    specialist_run.error_category = None
             session.commit()
 
     @activity.defn(name="persist_report")

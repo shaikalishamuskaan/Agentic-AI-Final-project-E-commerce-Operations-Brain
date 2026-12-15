@@ -10,9 +10,17 @@ from app.analytics.provenance import DataMode
 
 
 class InvestigationIntent(StrEnum):
+    SALES_SUMMARY = "SALES_SUMMARY"
+    TOTAL_SALES = "TOTAL_SALES"
+    PRODUCT_RANKING = "PRODUCT_RANKING"
+    CATEGORY_ANALYSIS = "CATEGORY_ANALYSIS"
+    SALES_TREND = "SALES_TREND"
+    REFUND_ANALYSIS = "REFUND_ANALYSIS"
+    CROSS_DOMAIN_ROOT_CAUSE = "CROSS_DOMAIN_ROOT_CAUSE"
     SALES_PERFORMANCE = "SALES_PERFORMANCE"
     INVENTORY_RISK = "INVENTORY_RISK"
     MARKETING_PERFORMANCE = "MARKETING_PERFORMANCE"
+    PAYMENT_STABILITY = "PAYMENT_STABILITY"
     CUSTOMER_SIGNALS = "CUSTOMER_SIGNALS"
     CROSS_DOMAIN = "CROSS_DOMAIN"
     GENERAL = "GENERAL"
@@ -24,6 +32,7 @@ class InvestigationDomain(StrEnum):
     SALES = "SALES"
     INVENTORY = "INVENTORY"
     MARKETING = "MARKETING"
+    PAYMENTS = "PAYMENTS"
     SUPPORT = "SUPPORT"
     MEMORY = "MEMORY"
 
@@ -182,6 +191,16 @@ class Recommendation(BaseModel):
     prerequisites: list[str] = Field(default_factory=list)
 
 
+class AgentActivity(BaseModel):
+    """Compact, persisted execution record for one graph stage or specialist."""
+
+    agent_name: str = Field(min_length=1, max_length=80)
+    status: str = Field(pattern=r"^(COMPLETED|SKIPPED)$")
+    iteration: int = Field(ge=0, le=2)
+    input_summary: dict[str, object] = Field(default_factory=dict)
+    output_summary: dict[str, object] = Field(default_factory=dict)
+
+
 class InvestigationReport(BaseModel):
     schema_version: str = "investigation-report-v1"
     investigation_id: UUID
@@ -194,6 +213,8 @@ class InvestigationReport(BaseModel):
     period_end_exclusive: date
     source_coverage: list[str]
     executive_summary: str
+    agents_consulted: list[InvestigationDomain] = Field(default_factory=list)
+    agent_activity: list[AgentActivity] = Field(default_factory=list)
     findings: list[Finding]
     root_cause_assessment: RootCauseAssessment
     cross_domain_relationships: list[str] = Field(default_factory=list)

@@ -49,14 +49,14 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
     Base.metadata.create_all(engine)
     historical_run = uuid4()
     with Session(engine) as session:
-        brl_source = _source("test-brl", "BRL", "UNSPECIFIED")
+        inr_source = _source("test-inr", "INR", "UNSPECIFIED")
         usd_source = _source("test-usd", "USD", "UTC")
-        session.add_all([brl_source, usd_source])
+        session.add_all([inr_source, usd_source])
         session.flush()
 
         versions: dict[str, DatasetVersion] = {}
         batches: dict[str, IngestionBatch] = {}
-        for source in (brl_source, usd_source):
+        for source in (inr_source, usd_source):
             version = DatasetVersion(
                 dataset_source_id=source.source_id,
                 version_label="test-v1",
@@ -97,7 +97,7 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
                     source_record_id=f"customer-{index}",
                     record_origin="HISTORICAL",
                 )
-                for index, source in enumerate([brl_source, brl_source, brl_source, usd_source])
+                for index, source in enumerate([inr_source, inr_source, inr_source, usd_source])
             ]
             + [
                 Product(
@@ -109,7 +109,7 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
                     record_origin="HISTORICAL",
                     category_name_english="electronics" if index == 0 else "home_goods",
                 )
-                for index, source in enumerate([brl_source, usd_source])
+                for index, source in enumerate([inr_source, usd_source])
             ]
             + [
                 Seller(
@@ -120,7 +120,7 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
                     source_record_id=f"seller-{index}",
                     record_origin="HISTORICAL",
                 )
-                for index, source in enumerate([brl_source, usd_source])
+                for index, source in enumerate([inr_source, usd_source])
             ]
         )
         session.flush()
@@ -128,10 +128,10 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
         orders = [
             Order(
                 id=uuid4(),
-                dataset_source_id=brl_source.source_id,
-                dataset_version_id=versions[brl_source.source_id].id,
-                ingestion_batch_id=batches[brl_source.source_id].batch_id,
-                source_record_id="brl-delivered",
+                dataset_source_id=inr_source.source_id,
+                dataset_version_id=versions[inr_source.source_id].id,
+                ingestion_batch_id=batches[inr_source.source_id].batch_id,
+                source_record_id="inr-delivered",
                 record_origin="HISTORICAL",
                 customer_id=customer_ids[0],
                 status="delivered",
@@ -139,10 +139,10 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
             ),
             Order(
                 id=uuid4(),
-                dataset_source_id=brl_source.source_id,
-                dataset_version_id=versions[brl_source.source_id].id,
-                ingestion_batch_id=batches[brl_source.source_id].batch_id,
-                source_record_id="brl-canceled",
+                dataset_source_id=inr_source.source_id,
+                dataset_version_id=versions[inr_source.source_id].id,
+                ingestion_batch_id=batches[inr_source.source_id].batch_id,
+                source_record_id="inr-canceled",
                 record_origin="HISTORICAL",
                 customer_id=customer_ids[1],
                 status="canceled",
@@ -150,10 +150,10 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
             ),
             Order(
                 id=uuid4(),
-                dataset_source_id=brl_source.source_id,
-                dataset_version_id=versions[brl_source.source_id].id,
-                ingestion_batch_id=batches[brl_source.source_id].batch_id,
-                source_record_id="brl-simulated",
+                dataset_source_id=inr_source.source_id,
+                dataset_version_id=versions[inr_source.source_id].id,
+                ingestion_batch_id=batches[inr_source.source_id].batch_id,
+                source_record_id="inr-simulated",
                 record_origin="SIMULATED",
                 simulation_run_id=historical_run,
                 customer_id=customer_ids[2],
@@ -173,10 +173,10 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
             ),
             Order(
                 id=uuid4(),
-                dataset_source_id=brl_source.source_id,
-                dataset_version_id=versions[brl_source.source_id].id,
-                ingestion_batch_id=batches[brl_source.source_id].batch_id,
-                source_record_id="brl-feb-delivered",
+                dataset_source_id=inr_source.source_id,
+                dataset_version_id=versions[inr_source.source_id].id,
+                ingestion_batch_id=batches[inr_source.source_id].batch_id,
+                source_record_id="inr-feb-delivered",
                 record_origin="HISTORICAL",
                 customer_id=customer_ids[0],
                 status="delivered",
@@ -188,10 +188,10 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
 
         for index, (order, source) in enumerate(
             [
-                (orders[0], brl_source),
-                (orders[2], brl_source),
+                (orders[0], inr_source),
+                (orders[2], inr_source),
                 (orders[3], usd_source),
-                (orders[4], brl_source),
+                (orders[4], inr_source),
             ]
         ):
             source_index = 1 if source is usd_source else 0
@@ -217,9 +217,9 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
                     if order.record_origin == "SIMULATED"
                     else Decimal(
                         "20.00"
-                        if order.source_record_id == "brl-feb-delivered"
+                        if order.source_record_id == "inr-feb-delivered"
                         else "10.00"
-                        if source.currency == "BRL"
+                        if source.currency == "INR"
                         else "7.00"
                     ),
                     freight_value=Decimal("2.00"),
@@ -236,9 +236,9 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
             [
                 Review(
                     id=uuid4(),
-                    dataset_source_id=brl_source.source_id,
-                    dataset_version_id=versions[brl_source.source_id].id,
-                    ingestion_batch_id=batches[brl_source.source_id].batch_id,
+                    dataset_source_id=inr_source.source_id,
+                    dataset_version_id=versions[inr_source.source_id].id,
+                    ingestion_batch_id=batches[inr_source.source_id].batch_id,
                     source_record_id="review-on-time",
                     record_origin="HISTORICAL",
                     order_id=orders[0].id,
@@ -248,9 +248,9 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
                 ),
                 Review(
                     id=uuid4(),
-                    dataset_source_id=brl_source.source_id,
-                    dataset_version_id=versions[brl_source.source_id].id,
-                    ingestion_batch_id=batches[brl_source.source_id].batch_id,
+                    dataset_source_id=inr_source.source_id,
+                    dataset_version_id=versions[inr_source.source_id].id,
+                    ingestion_batch_id=batches[inr_source.source_id].batch_id,
                     source_record_id="review-late",
                     record_origin="HISTORICAL",
                     order_id=orders[4].id,
@@ -268,7 +268,7 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
         assert [
             (item.currency, item.total_orders, item.delivered_item_gmv) for item in historical
         ] == [
-            ("BRL", 2, Decimal("10.00")),
+            ("INR", 2, Decimal("10.00")),
             ("USD", 1, Decimal("7.00")),
         ]
         assert historical[0].average_order_value == Decimal("10.00")
@@ -277,7 +277,7 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
             session,
             datetime(2024, 1, 1, 13),
             datetime(2024, 1, 1, 14),
-            currency="BRL",
+            currency="INR",
         )[0]
         assert canceled_only.total_orders == 1
         assert canceled_only.average_order_value is None
@@ -289,20 +289,20 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
             data_mode=DataMode.COMBINED,
             simulation_run_id=historical_run,
         )
-        brl_combined = next(item for item in combined if item.currency == "BRL")
-        assert brl_combined.total_orders == 3
-        assert brl_combined.delivered_item_gmv == Decimal("15.00")
-        assert brl_combined.average_order_value == Decimal("7.5")
+        inr_combined = next(item for item in combined if item.currency == "INR")
+        assert inr_combined.total_orders == 3
+        assert inr_combined.delivered_item_gmv == Decimal("15.00")
+        assert inr_combined.average_order_value == Decimal("7.5")
 
         full_period_start = datetime(2024, 1, 1)
         full_period_end = datetime(2024, 3, 1)
-        trend = get_sales_trend(session, full_period_start, full_period_end, currency="BRL")
+        trend = get_sales_trend(session, full_period_start, full_period_end, currency="INR")
         assert [(row.month.isoformat(), row.delivered_item_gmv) for row in trend] == [
             ("2024-01-01", Decimal("10.00")),
             ("2024-02-01", Decimal("20.00")),
         ]
         categories = get_product_category_summary(
-            session, full_period_start, full_period_end, currency="BRL"
+            session, full_period_start, full_period_end, currency="INR"
         )
         assert [(row.category, row.delivered_item_gmv) for row in categories] == [
             ("electronics", Decimal("30.00")),
@@ -346,8 +346,8 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
         monthly_finding = next(
             item for item in monthly_extremes if item.finding_id.startswith("sales-trend")
         )
-        assert "lowest delivered item GMV was BRL 10.00 in 2024-01" in monthly_finding.statement
-        assert "highest was BRL 20.00 in 2024-02" in monthly_finding.statement
+        assert "lowest delivered item GMV was INR 10.00 in 2024-01" in monthly_finding.statement
+        assert "highest was INR 20.00 in 2024-02" in monthly_finding.statement
         assert not any(item.finding_id.startswith("sales-categories") for item in monthly_extremes)
 
         annual_findings = sales_findings(
@@ -361,7 +361,7 @@ def test_sales_summary_filters_provenance_and_keeps_currencies_separate() -> Non
         annual_finding = next(
             item for item in annual_findings if item.finding_id.startswith("sales-annual")
         )
-        assert "2024 (partial selected period): BRL 30.00" in annual_finding.statement
+        assert "2024 (partial selected period): INR 30.00" in annual_finding.statement
         assert not any(item.finding_id.startswith("sales-trend") for item in annual_findings)
 
         support = support_findings(

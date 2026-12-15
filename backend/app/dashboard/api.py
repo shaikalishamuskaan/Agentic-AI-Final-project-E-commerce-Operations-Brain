@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.analytics.commerce import get_sales_summary
+from app.analytics.novamart import get_novamart_analytics
 from app.analytics.provenance import DataMode, provenance_clause
 from app.auth.dependencies import get_current_user
 from app.core.exceptions import ApiError
@@ -23,6 +24,20 @@ from app.database.models.simulation import SimulationRun
 from app.database.session import get_session
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+
+
+@router.get("/novamart")
+def novamart_dashboard(
+    start_date: date | None = None,
+    end_date_exclusive: date | None = None,
+    _: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    """Return verified historical NovaMart metrics with explicit data limits."""
+    try:
+        return get_novamart_analytics(session, start_date, end_date_exclusive)
+    except ValueError as error:
+        raise ApiError(422, "INVALID_PERIOD", str(error)) from error
 
 
 @router.get("/overview", response_model=DashboardOverviewResponse)

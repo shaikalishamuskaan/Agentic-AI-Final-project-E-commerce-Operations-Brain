@@ -26,7 +26,7 @@ from app.analytics.provenance import DataMode, provenance_clause
 from app.core.time import business_date_utc_bounds, source_local_date_bounds
 from app.database.models import User
 from app.database.models.commerce import DatasetSource, Order, OrderItem, Product, Review
-from app.database.models.simulation import SimulationEvent, SimulationRun
+from app.database.models.simulation import SimulationEvent, SimulationRun, SimulationScenario
 
 MAX_SIMULATION_EVIDENCE_ROWS = 10_000
 
@@ -133,7 +133,15 @@ def validate_run_access(session: Session, actor: User, request: InvestigationReq
     if request.simulation_run_id is None:
         raise ValueError("Simulated and combined investigations require a simulation run.")
     run = session.get(SimulationRun, request.simulation_run_id)
-    if run is None or (actor.role != "ADMIN" and run.created_by != actor.id):
+    shared_novamart = False
+    if run is not None and actor.role == "OPS_MANAGER":
+        scenario = session.get(SimulationScenario, run.scenario_id)
+        shared_novamart = (
+            scenario is not None and scenario.scenario_key == "novamart-imported-operations-v1"
+        )
+    if run is None or (
+        actor.role != "ADMIN" and run.created_by != actor.id and not shared_novamart
+    ):
         raise LookupError("The requested simulation run was not found.")
 
 
@@ -229,9 +237,13 @@ def sales_findings(
             "declin",
         )
     )
-    asks_for_month_extremes = asks_for_monthly and any(
-        term in question for term in ("highest", "lowest", "maximum", "minimum", "max", "min")
-    ) and any(term in question for term in ("month", "monthly", "per month", "each month"))
+    asks_for_month_extremes = (
+        asks_for_monthly
+        and any(
+            term in question for term in ("highest", "lowest", "maximum", "minimum", "max", "min")
+        )
+        and any(term in question for term in ("month", "monthly", "per month", "each month"))
+    )
     asks_for_categories = any(
         term in question for term in ("category", "categories", "product", "products")
     )
@@ -251,7 +263,7 @@ def sales_findings(
                 InvestigationDomain.SALES,
                 "sales-no-coverage",
                 "No canonical commerce orders were found in the selected period and data mode.",
-                "This simulation generator does not create synthetic order or sales records.",
+                "The selected NovaMart simulation run has no order records in this date range.",
             )
         ]
 
@@ -472,8 +484,7 @@ def sales_findings(
             yearly_gmv: dict[int, Decimal] = {}
             for bucket in source_trend:
                 yearly_gmv[bucket.month.year] = (
-                    yearly_gmv.get(bucket.month.year, Decimal("0"))
-                    + bucket.delivered_item_gmv
+                    yearly_gmv.get(bucket.month.year, Decimal("0")) + bucket.delivered_item_gmv
                 )
 
             annual_evidence = evidence.model_copy(
@@ -529,9 +540,7 @@ def sales_findings(
                         domain=InvestigationDomain.SALES,
                         statement=(
                             "Delivered item GMV by source-local calendar year "
-                            "(item prices, freight excluded): "
-                            + "; ".join(annual_lines)
-                            + "."
+                            "(item prices, freight excluded): " + "; ".join(annual_lines) + "."
                         ),
                         classification=FindingClassification.OBSERVED_FACT,
                         evidence=[annual_evidence],
@@ -548,9 +557,7 @@ def sales_findings(
 
         if not asks_for_monthly or asks_for_annual:
             findings = [
-                finding
-                for finding in findings
-                if not finding.finding_id.startswith("sales-trend-")
+                finding for finding in findings if not finding.finding_id.startswith("sales-trend-")
             ]
 
         source_categories = [
@@ -676,7 +683,21 @@ def inventory_findings(
                 InvestigationDomain.INVENTORY,
                 "inventory-no-historical-coverage",
                 "No supported historical inventory source is loaded.",
-                "The Olist source does not contain inventory snapshots or movements.",
+                "The selected dataset is synthetic and contains no historical inventory source.",
+            )
+        ]
+    if any(
+        token in request.question.casefold()
+        for token in ("viewed", "product view", "browse", "not purchased", "conversion")
+    ):
+        return [
+            _unknown(
+                InvestigationDomain.INVENTORY,
+                "inventory-no-view-conversion-source",
+                "This run cannot identify products viewed but not purchased because of stock "
+                "issues.",
+                "The simulation contains no product-view, cart, or stock-linked conversion "
+                "events.",
             )
         ]
     events, truncated = _event_rows(session, request, ("inventory.snapshot", "inventory.movement"))
@@ -693,12 +714,17 @@ def inventory_findings(
     stockouts = [event for event in snapshots if bool(event.payload.get("is_stockout"))]
     lost_units = sum(int(event.payload.get("lost_units", 0)) for event in snapshots)
     limits = ["Event inspection was capped at 10,000 rows."] if truncated else []
+    limits.append(
+        "The archive does not measure lost demand; zero lost_units is not evidence of zero "
+        "unmet demand."
+    )
     evidence = _event_evidence(
         InvestigationDomain.INVENTORY,
         request,
         events,
         "inventory_snapshot_and_movement",
-        "Count simulated snapshots and sum generated lost_units within the selected run and dates.",
+        "Count imported inventory snapshots and sum source-provided lost_units within the "
+        "selected run and dates.",
         limitations=limits,
     )
     return [
@@ -707,15 +733,15 @@ def inventory_findings(
             domain=InvestigationDomain.INVENTORY,
             statement=(
                 f"The selected run contains {len(snapshots)} inventory snapshots, "
-                f"{len(stockouts)} zero-on-hand product-days, and {lost_units} generated "
-                "unfulfilled demand units in the selected period."
+                f"{len(stockouts)} zero-on-hand product/warehouse snapshots, and "
+                f"{lost_units} source-reported unfulfilled demand units in the selected period."
             ),
             classification=FindingClassification.OBSERVED_FACT,
             evidence=[evidence],
             record_origins=["SIMULATED"],
             confidence=1,
             confidence_explanation=(
-                "Counts are calculated from isolated deterministic simulation events."
+                "Counts are calculated from the checksum-verified NovaMart simulation events."
             ),
             limitations=limits,
         )
@@ -732,7 +758,18 @@ def marketing_findings(
                 InvestigationDomain.MARKETING,
                 "marketing-no-historical-coverage",
                 "No supported historical campaign performance source is loaded.",
-                "Olist does not provide campaign impressions, clicks, conversions, or spend.",
+                "The selected dataset is synthetic and has no historical campaign performance "
+                "source.",
+            )
+        ]
+    if "miss" in request.question.casefold() and "promotion" in request.question.casefold():
+        return [
+            _unknown(
+                InvestigationDomain.MARKETING,
+                "marketing-no-promotion-schedule",
+                "This run cannot confirm whether a scheduled promotion was missed.",
+                "The simulation does not record a complete schedule-to-delivery history for "
+                "promotions.",
             )
         ]
     events, truncated = _event_rows(session, request, ("campaign.metric", "campaign.status"))
@@ -763,28 +800,69 @@ def marketing_findings(
         clicks = sum(int(row.payload.get("clicks", 0)) for row in rows)
         conversions = sum(int(row.payload.get("conversions", 0)) for row in rows)
         spend = sum((Decimal(str(row.payload.get("spend", "0"))) for row in rows), Decimal("0"))
+        attributed_revenue = sum(
+            (Decimal(str(row.payload.get("attributed_revenue", "0"))) for row in rows),
+            Decimal("0"),
+        )
+        campaign_totals: dict[str, dict[str, Decimal | int | str]] = {}
+        for row in rows:
+            name = str(row.payload.get("campaign_name", row.entity_key))
+            bucket = campaign_totals.setdefault(
+                name,
+                {
+                    "spend": Decimal("0"),
+                    "revenue": Decimal("0"),
+                    "clicks": 0,
+                    "conversions": 0,
+                    "channel": str(row.payload.get("channel", "unknown")),
+                },
+            )
+            bucket["spend"] = Decimal(str(bucket["spend"])) + Decimal(
+                str(row.payload.get("spend", "0"))
+            )
+            bucket["revenue"] = Decimal(str(bucket["revenue"])) + Decimal(
+                str(row.payload.get("attributed_revenue", "0"))
+            )
+            bucket["clicks"] = int(bucket["clicks"]) + int(row.payload.get("clicks", 0))
+            bucket["conversions"] = int(bucket["conversions"]) + int(
+                row.payload.get("conversions", 0)
+            )
         limits = ["Event inspection was capped at 10,000 rows."] if truncated else []
+        limits.append(
+            "The archive includes experiment definitions and variants but no variant-level "
+            "outcome metrics; experiment lift is not estimated."
+        )
         evidence = _event_evidence(
             InvestigationDomain.MARKETING,
             request,
             events,
             "campaign_metrics_and_status",
-            "Sum impressions, clicks, conversions, and spend; CTR = clicks/impressions; "
+            "Sum impressions, clicks, conversions, spend, and attributed revenue; "
+            "ROAS = attributed revenue/spend; CTR = clicks/impressions; "
             "count explicit campaign.status PAUSED events.",
             currency=currency,
             limitations=limits,
         )
         ctr = f"{clicks / impressions:.4%}" if impressions else "undefined (zero impressions)"
         conversion = f"{conversions / clicks:.4%}" if clicks else "undefined (zero clicks)"
+        roas = f"{attributed_revenue / spend:.2f}x" if spend else "undefined (zero spend)"
+        campaign_display = {
+            name: {key: str(value) for key, value in totals.items()}
+            for name, totals in sorted(campaign_totals.items())
+        }
         findings.append(
             Finding(
                 finding_id=f"marketing-summary-{currency.lower()}",
                 domain=InvestigationDomain.MARKETING,
                 statement=(
                     f"Simulated campaigns recorded {impressions} impressions, {clicks} clicks, "
-                    f"{conversions} conversions, {currency} {spend} spend, CTR {ctr}, and "
+                    f"{conversions} conversions, {currency} {spend} spend, "
+                    f"{currency} {attributed_revenue} "
+                    f"source-attributed revenue (ROAS {roas}), CTR {ctr}, and "
                     f"conversion per click {conversion}; {len(paused_campaigns)} campaign(s) "
-                    "had an explicit PAUSED status event in the selected period."
+                    "had an explicit PAUSED status event in the selected period. "
+                    "Campaign/channel totals: "
+                    f"{campaign_display}."
                 ),
                 classification=FindingClassification.OBSERVED_FACT,
                 evidence=[evidence],
@@ -1166,12 +1244,37 @@ def support_findings(
                 )
 
     if request.data_mode in {DataMode.SIMULATED, DataMode.COMBINED}:
-        events, truncated = _event_rows(session, request, ("support.ticket",))
+        events, truncated = _event_rows(session, request, ("support.ticket", "support.event"))
         if events:
             categories: dict[str, int] = {}
-            for event in events:
+            tickets = [event for event in events if event.event_type == "support.ticket"]
+            reviews = [event for event in events if event.payload.get("event_kind") == "review"]
+            refunds = [event for event in events if event.payload.get("event_kind") == "refund"]
+            payment_failures = [
+                event for event in events if event.payload.get("event_kind") == "payment_failure"
+            ]
+            promotions = [
+                event
+                for event in events
+                if event.payload.get("event_kind") == "promotion_redemption"
+            ]
+            for event in tickets:
                 category = str(event.payload.get("category", "unknown"))
                 categories[category] = categories.get(category, 0) + 1
+            avg_rating = (
+                sum(int(event.payload.get("rating", 0)) for event in reviews) / len(reviews)
+                if reviews
+                else None
+            )
+            rating_summary = f"{avg_rating:.2f}/5" if avg_rating is not None else "unavailable"
+            refund_amount = sum(
+                (Decimal(str(event.payload.get("amount", "0"))) for event in refunds),
+                Decimal("0"),
+            )
+            discount_amount = sum(
+                (Decimal(str(event.payload.get("discount_amount", "0"))) for event in promotions),
+                Decimal("0"),
+            )
             limits = [
                 "Event inspection was capped at 10,000 rows.",
                 "Simulated tickets are not historical customer support records.",
@@ -1181,7 +1284,8 @@ def support_findings(
                 request,
                 events,
                 "simulated_support_tickets",
-                "Count simulated support.ticket events by controlled category.",
+                "Count support tickets by category; summarize review ratings, refunds, payment "
+                "failures, and promotion discounts from support.event payloads.",
                 limitations=limits,
             )
             findings.append(
@@ -1189,15 +1293,22 @@ def support_findings(
                     finding_id="support-simulated-ticket-summary",
                     domain=InvestigationDomain.SUPPORT,
                     statement=(
-                        f"The selected simulation run has {len(events)} synthetic support tickets; "
-                        f"category counts are {dict(sorted(categories.items()))}."
+                        f"The selected NovaMart run has {len(tickets)} support tickets, "
+                        f"{len(reviews)} product reviews "
+                        f"(average rating {rating_summary}), and {len(refunds)} refunds "
+                        f"totalling INR {refund_amount}; "
+                        f"{len(payment_failures)} failed payment attempts; "
+                        f"and {len(promotions)} discounted orders with INR {discount_amount} "
+                        "discounts. "
+                        f"Ticket categories are {dict(sorted(categories.items()))}."
                     ),
                     classification=FindingClassification.OBSERVED_FACT,
                     evidence=[evidence],
                     record_origins=["SIMULATED"],
                     confidence=1,
                     confidence_explanation=(
-                        "Counts are derived from generated synthetic ticket events."
+                        "Counts and amounts are derived from imported synthetic support, review, "
+                        "and refund events."
                     ),
                     limitations=limits,
                 )
@@ -1210,7 +1321,8 @@ def support_findings(
             InvestigationDomain.SUPPORT,
             "support-no-coverage",
             "No customer review or simulated ticket signals were found in the selected period.",
-            "Olist review signals and synthetic simulation tickets are separate evidence sources.",
+            "The selected NovaMart run has no customer support, review, or refund events for "
+            "this period.",
         )
     ]
 

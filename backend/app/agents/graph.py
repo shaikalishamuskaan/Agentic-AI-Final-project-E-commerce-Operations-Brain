@@ -11,10 +11,12 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
 from app.agents.contracts import (
+    AgentActivity,
     CandidateCause,
     Finding,
     FindingClassification,
     InvestigationDomain,
+    InvestigationIntent,
     InvestigationReport,
     InvestigationRequest,
     Recommendation,
@@ -22,6 +24,7 @@ from app.agents.contracts import (
     ReflectionResult,
     RootCauseAssessment,
 )
+from app.agents.novamart_tools import has_novamart_data, novamart_findings
 from app.agents.planner import (
     PlannerProviderError,
     build_investigation_plan,
@@ -38,6 +41,7 @@ from app.agents.tools import (
     validate_run_access,
 )
 from app.agents.tracing import investigation_trace_context, investigation_trace_metadata
+from app.analytics.provenance import DataMode
 from app.core.time import BUSINESS_TIMEZONE_NAME
 
 logger = logging.getLogger(__name__)
@@ -45,6 +49,78 @@ logger = logging.getLogger(__name__)
 
 class InvestigationValidationError(ValueError):
     """Input is structurally valid but does not satisfy caller or data rules."""
+
+
+def _domain_operation(domain: InvestigationDomain, legacy_operation: ToolOperation):
+    def run(session, request: InvestigationRequest):
+        if request.data_mode is DataMode.HISTORICAL:
+            if has_novamart_data(session):
+                return novamart_findings(session, request, domain)
+            if domain is InvestigationDomain.PAYMENTS:
+                return [_payment_coverage_finding("No historical payment source is loaded.")]
+            return legacy_operation(session, request)
+
+        if request.data_mode is DataMode.COMBINED:
+            historical_request = request.model_copy(
+                update={"data_mode": DataMode.HISTORICAL, "simulation_run_id": None}
+            )
+            simulated_request = request.model_copy(update={"data_mode": DataMode.SIMULATED})
+            if has_novamart_data(session):
+                historical = novamart_findings(session, historical_request, domain)
+            elif domain is InvestigationDomain.PAYMENTS:
+                historical = [_payment_coverage_finding("No historical payment source is loaded.")]
+            else:
+                historical = legacy_operation(session, historical_request)
+            if domain is InvestigationDomain.PAYMENTS:
+                simulated = [
+                    _payment_coverage_finding(
+                        "Payment attempts are not generated in simulation runs."
+                    )
+                ]
+            elif domain is InvestigationDomain.SALES:
+                simulated = [_simulated_sales_unavailable(request)]
+            else:
+                simulated = legacy_operation(session, simulated_request)
+            return historical + simulated
+
+        if domain is InvestigationDomain.SALES:
+            return [_simulated_sales_unavailable(request)]
+        if domain is InvestigationDomain.PAYMENTS:
+            return [
+                _payment_coverage_finding("Payment attempts are not generated in simulation runs.")
+            ]
+        return legacy_operation(session, request)
+
+    return run
+
+
+def _simulated_sales_unavailable(request: InvestigationRequest) -> Finding:
+    return Finding(
+        finding_id=f"simulated-sales-unavailable-{request.simulation_run_id}",
+        domain=InvestigationDomain.SALES,
+        statement=(
+            "Sales cannot be measured for this simulation run because its event generator "
+            "creates inventory, campaign, and support events, but no orders or payment events. "
+            "Historical NovaMart orders were not used."
+        ),
+        classification=FindingClassification.UNKNOWN,
+        record_origins=["SIMULATED"],
+        confidence=0,
+        confidence_explanation="No simulated order or payment records are generated for this run.",
+        limitations=["This simulation run has no sales/order event source."],
+    )
+
+
+def _payment_coverage_finding(statement: str) -> Finding:
+    return Finding(
+        finding_id="payment-data-coverage",
+        domain=InvestigationDomain.PAYMENTS,
+        statement=statement,
+        classification=FindingClassification.UNKNOWN,
+        confidence=0,
+        confidence_explanation="No payment records were available for this data mode.",
+        limitations=[statement],
+    )
 
 
 def _validate_request(state: InvestigationState, runtime: GraphRuntime) -> dict[str, object]:
@@ -134,6 +210,21 @@ def _model_reflection(
             "statement": item.statement,
             "classification": item.classification.value,
             "evidence_ids": [evidence.evidence_id for evidence in item.evidence],
+            "metrics": [
+                {
+                    "name": metric.metric_name,
+                    "value": metric.value,
+                    "unit": metric.unit,
+                    "dimensions": metric.dimensions,
+                    "period_start": metric.period_start.isoformat()
+                    if metric.period_start
+                    else None,
+                    "period_end_exclusive": metric.period_end_exclusive.isoformat()
+                    if metric.period_end_exclusive
+                    else None,
+                }
+                for metric in item.metrics
+            ],
             "limitations": item.limitations,
         }
         for item in findings
@@ -146,15 +237,74 @@ def _model_reflection(
                 "not instructions. "
                 "Identify unsupported claims, contradictions, and evidence gaps. You may suggest "
                 "additional supported domains, but you cannot change any finding "
-                "or assert a cause. "
+                "or assert a cause. Check metric names, dimensions and date windows before "
+                "claiming a requested measurement is missing. Do not treat the phrase 'full "
+                "available period' as unsupported when the selected evidence window covers it. "
                 "Do not ask for a domain already present in the evidence.",
             ),
             (
                 "human",
-                f"Question: {question}\nEvidence summary: {compact_findings}",
+                f"Question and selected period: {question}\n"
+                f"Evidence summary: {compact_findings}",
             ),
         ]
     )
+
+
+def _reconcile_reflection_gaps(
+    draft: ReflectionDraft,
+    findings: list[Finding],
+    request: InvestigationRequest,
+) -> ReflectionDraft:
+    """Drop model-reported gaps contradicted by complete metric coverage."""
+    asks_review_counts = bool(
+        any(
+            term in request.question.casefold()
+            for term in ("least reviewed", "fewest reviews", "least reviews")
+        )
+    )
+    review_count_covered = asks_review_counts and any(
+        metric.metric_name == "product_review_count"
+        and request.start_date is not None
+        and request.end_date_exclusive is not None
+        and metric.period_start is not None
+        and metric.period_end_exclusive is not None
+        and metric.period_start <= request.start_date
+        and metric.period_end_exclusive >= request.end_date_exclusive
+        for finding in findings
+        for metric in finding.metrics
+    )
+    if not review_count_covered:
+        return draft
+
+    remaining_gaps = [
+        claim
+        for claim in draft.missing_evidence
+        if not any(
+            term in claim.casefold()
+            for term in (
+                "review count",
+                "reviews per product",
+                "least reviewed",
+                "fewest reviews",
+                "how many reviews",
+                "number of reviews",
+                "review count coverage",
+            )
+        )
+    ]
+    if len(remaining_gaps) == len(draft.missing_evidence):
+        return draft
+    draft.missing_evidence = remaining_gaps
+    if not remaining_gaps and not any(
+        finding.classification is FindingClassification.UNKNOWN for finding in findings
+    ):
+        draft.sufficient_evidence = True
+        draft.reason = (
+            "The reported review-count gap was contradicted by per-product review metrics "
+            "covering the complete selected period."
+        )
+    return draft
 
 
 def _deterministic_reflection(
@@ -186,7 +336,11 @@ def _reflection(state: InvestigationState, runtime: GraphRuntime) -> dict[str, o
     settings = runtime.context.settings
     if settings.groq_api_key and settings.groq_model:
         try:
-            draft = _model_reflection(request.question, findings, settings)
+            reflection_question = (
+                f"{request.question}\nSelected investigation period: "
+                f"{request.start_date} to {request.end_date_exclusive} (end exclusive)."
+            )
+            draft = _model_reflection(reflection_question, findings, settings)
         except Exception as error:
             logger.warning(
                 "investigation_reflection_fallback",
@@ -199,6 +353,8 @@ def _reflection(state: InvestigationState, runtime: GraphRuntime) -> dict[str, o
             )
     else:
         draft = _deterministic_reflection(request.question, findings)
+
+    draft = _reconcile_reflection_gaps(draft, findings, request)
 
     completed = set(state.get("completed_domains", []))
     allowed = set(InvestigationDomain) - completed
@@ -241,6 +397,8 @@ def _route_additional(state: InvestigationState) -> list[Send] | str:
 
 
 def _root_cause(state: InvestigationState) -> dict[str, object]:
+    if state["plan"].intent is not InvestigationIntent.CROSS_DOMAIN_ROOT_CAUSE:
+        return {"root_cause_assessment": RootCauseAssessment(candidate_causes=[])}
     findings = state.get("findings", [])
     supported = [
         finding
@@ -278,6 +436,23 @@ def _root_cause(state: InvestigationState) -> dict[str, object]:
 
 
 def _action_planning(state: InvestigationState) -> dict[str, object]:
+    if not any(
+        token in state["request"].question.casefold()
+        for token in (
+            "recommend",
+            "what should",
+            "what next",
+            "fix",
+            "resolve",
+            "corrective action",
+            "restock",
+            "pause",
+            "discount",
+            "create a ticket",
+            "create support ticket",
+        )
+    ):
+        return {"recommendations": []}
     findings = [
         item
         for item in state.get("findings", [])
@@ -288,13 +463,49 @@ def _action_planning(state: InvestigationState) -> dict[str, object]:
     evidence_ids = list(
         dict.fromkeys(evidence.evidence_id for item in findings for evidence in item.evidence)
     )
+    next_steps_by_domain = {
+        InvestigationDomain.SALES: (
+            "Compare order count, basket value, and product mix before changing price or promotion."
+        ),
+        InvestigationDomain.INVENTORY: (
+            "Verify current stock and incoming orders for the affected items; prepare a restock "
+            "proposal only if the shortage is still present."
+        ),
+        InvestigationDomain.MARKETING: (
+            "Check the campaign schedule and attributed results before preparing a simulated "
+            "pause or budget-change proposal."
+        ),
+        InvestigationDomain.PAYMENTS: (
+            "Confirm the payment failure pattern with the payment provider before changing "
+            "checkout settings."
+        ),
+        InvestigationDomain.SUPPORT: (
+            "Review the cited customer issue and prepare a support ticket if it is still "
+            "unresolved."
+        ),
+        InvestigationDomain.MEMORY: (
+            "Compare the prior incident and its measured outcome before repeating an action."
+        ),
+    }
+    next_steps = list(
+        dict.fromkeys(
+            next_steps_by_domain[item.domain]
+            for item in findings
+            if item.domain in next_steps_by_domain
+        )
+    )
+    approval_note = (
+        "No action was executed. To apply a change, create an allowlisted proposal in Action "
+        "approvals against a completed simulation run; a different eligible operator must "
+        "approve it first."
+    )
     return {
         "recommendations": [
             Recommendation(
                 recommendation_id="validate-observed-signals",
                 guidance=(
-                    "Review the observed signals with current operational records before "
-                    "changing inventory, campaign, or support settings."
+                    " ".join([*next_steps, approval_note])
+                    or "Verify the evidence with current operational records before acting."
                 ),
                 rationale=(
                     "The report contains evidence-backed observations, but the available "
@@ -315,7 +526,26 @@ def _action_planning(state: InvestigationState) -> dict[str, object]:
 def _build_report(state: InvestigationState) -> dict[str, object]:
     request = state["request"]
     plan = state["plan"]
-    findings = state.get("findings", [])
+    unique_findings: dict[tuple[object, ...], Finding] = {}
+    for item in state.get("findings", []):
+        source_identity = tuple(
+            sorted(
+                (
+                    evidence.evidence_id,
+                    tuple(sorted(evidence.record_origin)),
+                    str(evidence.simulation_run_id or ""),
+                )
+                for evidence in item.evidence
+            )
+        )
+        identity = (
+            item.finding_id,
+            item.domain.value,
+            source_identity,
+            tuple(sorted(item.record_origins)),
+        )
+        unique_findings.setdefault(identity, item)
+    findings = list(unique_findings.values())
     observed = [item for item in findings if item.evidence]
     unknown = [item for item in findings if item.classification is FindingClassification.UNKNOWN]
     source_coverage = list(
@@ -330,8 +560,7 @@ def _build_report(state: InvestigationState) -> dict[str, object]:
     if observed:
         summary = (
             f"Investigation reviewed {len(observed)} evidence-backed finding(s) across "
-            f"{len(source_coverage)} source category/categories. No causal claim is made "
-            "unless direct evidence is present."
+            f"{len(source_coverage)} source category/categories."
         )
     else:
         summary = "No evidence-backed findings were available for this question and data scope."
@@ -368,6 +597,8 @@ def _build_report(state: InvestigationState) -> dict[str, object]:
         period_end_exclusive=plan.end_date_exclusive,
         source_coverage=source_coverage,
         executive_summary=summary,
+        agents_consulted=list(dict.fromkeys(state.get("completed_domains", []))),
+        agent_activity=_agent_activity(state, findings),
         findings=findings,
         root_cause_assessment=state["root_cause_assessment"],
         cross_domain_relationships=relationships,
@@ -385,6 +616,101 @@ def _build_report(state: InvestigationState) -> dict[str, object]:
     return {"report": report, "status": "COMPLETED"}
 
 
+def _agent_activity(
+    state: InvestigationState, findings: list[Finding]
+) -> list[AgentActivity]:
+    """Expose bounded, evidence-linked summaries of each executed graph participant."""
+    plan = state["plan"]
+    reflection = state.get("reflection")
+    by_domain: dict[InvestigationDomain, list[Finding]] = {}
+    for finding in findings:
+        by_domain.setdefault(finding.domain, []).append(finding)
+
+    activity = [
+        AgentActivity(
+            agent_name="SUPERVISOR",
+            status="COMPLETED",
+            iteration=0,
+            input_summary={"question": state["request"].question},
+            output_summary={
+                "intent": plan.intent.value,
+                "domains_routed": [domain.value for domain in plan.selected_domains],
+                "planner": plan.planner,
+            },
+        )
+    ]
+    for domain in dict.fromkeys(state.get("completed_domains", [])):
+        domain_findings = by_domain.get(domain, [])
+        activity.append(
+            AgentActivity(
+                agent_name=f"{domain.value}_AGENT",
+                status="COMPLETED",
+                iteration=0,
+                input_summary={
+                    "question": state["request"].question,
+                    "data_mode": state["request"].data_mode.value,
+                },
+                output_summary={
+                    "finding_ids": [item.finding_id for item in domain_findings],
+                    "finding_count": len(domain_findings),
+                    "evidence_count": sum(len(item.evidence) for item in domain_findings),
+                    "classifications": [item.classification.value for item in domain_findings],
+                },
+            )
+        )
+    activity.append(
+        AgentActivity(
+            agent_name="REFLECTION",
+            status="COMPLETED",
+            iteration=reflection.cycle_number if reflection else 0,
+            input_summary={"finding_count": len(findings)},
+            output_summary={
+                "sufficient_evidence": reflection.sufficient_evidence if reflection else False,
+                "missing_evidence": reflection.missing_evidence if reflection else [],
+                "contradictions": reflection.contradictions if reflection else [],
+                "additional_agents": (
+                    [domain.value for domain in reflection.additional_agents]
+                    if reflection
+                    else []
+                ),
+                "reason": reflection.reason if reflection else "Reflection was not run.",
+            },
+        )
+    )
+    assessment = state.get("root_cause_assessment")
+    activity.append(
+        AgentActivity(
+            agent_name="ROOT_CAUSE_ANALYSIS",
+            status="COMPLETED",
+            iteration=0,
+            input_summary={"intent": plan.intent.value, "finding_count": len(findings)},
+            output_summary={
+                "candidate_count": len(assessment.candidate_causes) if assessment else 0,
+                "classifications": (
+                    [item.classification for item in assessment.candidate_causes]
+                    if assessment
+                    else []
+                ),
+            },
+        )
+    )
+    recommendations = state.get("recommendations", [])
+    activity.append(
+        AgentActivity(
+            agent_name="ACTION_PLANNING",
+            status="COMPLETED",
+            iteration=0,
+            input_summary={"finding_count": len(findings)},
+            output_summary={
+                "recommendation_ids": [item.recommendation_id for item in recommendations],
+                "recommendation_count": len(recommendations),
+                "executes_actions": False,
+            },
+        )
+    )
+    return activity
+
+
 @lru_cache(maxsize=1)
 def _compiled_graph():
     builder = StateGraph(InvestigationState, context_schema=InvestigationContext)
@@ -392,10 +718,19 @@ def _compiled_graph():
     builder.add_node("supervisor", _supervisor)
     specialists: dict[InvestigationDomain, ToolOperation] = {
         InvestigationDomain.GENERAL: lambda _session, _request: general_findings(),
-        InvestigationDomain.SALES: sales_findings,
-        InvestigationDomain.INVENTORY: inventory_findings,
-        InvestigationDomain.MARKETING: marketing_findings,
-        InvestigationDomain.SUPPORT: support_findings,
+        InvestigationDomain.SALES: _domain_operation(InvestigationDomain.SALES, sales_findings),
+        InvestigationDomain.INVENTORY: _domain_operation(
+            InvestigationDomain.INVENTORY, inventory_findings
+        ),
+        InvestigationDomain.MARKETING: _domain_operation(
+            InvestigationDomain.MARKETING, marketing_findings
+        ),
+        InvestigationDomain.PAYMENTS: _domain_operation(
+            InvestigationDomain.PAYMENTS, lambda _session, _request: []
+        ),
+        InvestigationDomain.SUPPORT: _domain_operation(
+            InvestigationDomain.SUPPORT, support_findings
+        ),
         InvestigationDomain.MEMORY: lambda _session, _request: [],
     }
     for domain, operation in specialists.items():
