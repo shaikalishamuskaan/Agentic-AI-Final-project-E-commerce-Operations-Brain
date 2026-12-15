@@ -52,10 +52,12 @@ def test_approved_action_is_separate_approved_simulated_and_idempotent() -> None
             configuration={
                 "start_date": "2026-01-01",
                 "duration_days": 7,
-                "currency": "BRL",
+                "currency": "INR",
                 "products": [
                     {
                         "product_key": "demo-product",
+                        "source_product_id": "novamart-prod-1",
+                        "source_warehouse_id": "novamart-warehouse-1",
                         "unit_price": "10.00",
                         "opening_stock": 2,
                         "reorder_level": 1,
@@ -142,6 +144,8 @@ def test_approved_action_is_separate_approved_simulated_and_idempotent() -> None
 
         assert result == retried_result
         assert result["stock_added"] == 12
+        assert result["source_product_id"] == "novamart-prod-1"
+        assert result["source_warehouse_id"] == "novamart-warehouse-1"
         assert (
             session.scalar(select(ActionProposal.status).where(ActionProposal.id == proposal_id))
             == "EXECUTED"
@@ -152,6 +156,8 @@ def test_approved_action_is_separate_approved_simulated_and_idempotent() -> None
         assert events[0].record_origin == "SIMULATED"
         assert events[0].simulation_run_id == run.id
         assert events[0].payload["action_proposal_id"] == str(proposal_id)
+        assert events[0].payload["source_product_id"] == "novamart-prod-1"
+        assert events[0].payload["source_warehouse_id"] == "novamart-warehouse-1"
     engine.dispose()
 
 
@@ -185,7 +191,7 @@ def test_action_proposal_api_requires_four_eyes_and_uses_spec_route(auth_context
             configuration = {
                 "start_date": "2026-01-01",
                 "duration_days": 7,
-                "currency": "BRL",
+                "currency": "INR",
                 "products": [
                     {
                         "product_key": "demo-product",

@@ -14,6 +14,8 @@ class SimulatedProductConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     product_key: Key
+    source_product_id: str | None = Field(default=None, min_length=1, max_length=36)
+    source_warehouse_id: str | None = Field(default=None, min_length=1, max_length=36)
     unit_price: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     opening_stock: int = Field(ge=0, le=1_000_000)
     reorder_level: int = Field(ge=0, le=1_000_000)
@@ -24,6 +26,7 @@ class SimulatedCampaignConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     campaign_key: Key
+    source_campaign_id: str | None = Field(default=None, min_length=1, max_length=36)
     channel: str = Field(min_length=1, max_length=40)
     daily_impressions: int = Field(ge=0, le=10_000_000)
     click_rate_bps: int = Field(ge=0, le=10_000)

@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit_event
@@ -11,6 +11,14 @@ from app.config import Settings
 from app.core.exceptions import ApiError
 from app.database.models.commerce import DatasetSource
 from app.database.models.core import User
+from app.database.models.novamart import (
+    NovaMartCampaign,
+    NovaMartCategory,
+    NovaMartInventory,
+    NovaMartProduct,
+    NovaMartStore,
+    NovaMartWarehouse,
+)
 from app.database.models.simulation import (
     SimulationEvent,
     SimulationRun,
@@ -28,6 +36,55 @@ def create_scenario(
     session: Session, actor: User, payload: ScenarioCreateRequest
 ) -> SimulationScenario:
     with session.begin():
+        configuration = payload.configuration
+        linked_products = [
+            product for product in configuration.products if product.source_product_id is not None
+        ]
+        linked_campaigns = [
+            campaign
+            for campaign in configuration.campaigns
+            if campaign.source_campaign_id is not None
+        ]
+        product_ids = {product.source_product_id for product in linked_products}
+        campaign_ids = {campaign.source_campaign_id for campaign in linked_campaigns}
+        if product_ids:
+            found_products = set(
+                session.scalars(
+                    select(NovaMartProduct.id).where(NovaMartProduct.id.in_(product_ids))
+                )
+            )
+            if found_products != product_ids:
+                raise ApiError(
+                    422, "UNKNOWN_NOVAMART_PRODUCT", "A linked NovaMart product was not found."
+                )
+        if campaign_ids:
+            found_campaigns = set(
+                session.scalars(
+                    select(NovaMartCampaign.id).where(NovaMartCampaign.id.in_(campaign_ids))
+                )
+            )
+            if found_campaigns != campaign_ids:
+                raise ApiError(
+                    422,
+                    "UNKNOWN_NOVAMART_CAMPAIGN",
+                    "A linked NovaMart campaign was not found.",
+                )
+        for product in linked_products:
+            if product.source_warehouse_id is not None:
+                exists = session.scalar(
+                    select(NovaMartInventory.id)
+                    .where(
+                        NovaMartInventory.product_id == product.source_product_id,
+                        NovaMartInventory.warehouse_id == product.source_warehouse_id,
+                    )
+                    .limit(1)
+                )
+                if exists is None:
+                    raise ApiError(
+                        422,
+                        "UNKNOWN_NOVAMART_STOCK_LOCATION",
+                        "The linked product is not stocked at that NovaMart warehouse.",
+                    )
         existing = session.scalar(
             select(SimulationScenario.id).where(
                 SimulationScenario.scenario_key == payload.scenario_key,
@@ -68,6 +125,66 @@ def list_scenarios(session: Session) -> list[SimulationScenario]:
             )
         )
     )
+
+
+def list_novamart_simulation_catalog(session: Session) -> dict[str, object]:
+    store = session.scalar(select(NovaMartStore).order_by(NovaMartStore.id).limit(1))
+    if store is None:
+        return {"available": False, "currency": None, "products": [], "campaigns": []}
+    product_rows = session.execute(
+        select(
+            NovaMartProduct.id,
+            NovaMartProduct.name,
+            NovaMartProduct.price,
+            NovaMartCategory.name,
+            NovaMartInventory.warehouse_id,
+            NovaMartWarehouse.name,
+            NovaMartInventory.quantity_on_hand,
+            NovaMartInventory.reorder_level,
+        )
+        .join(NovaMartCategory, NovaMartCategory.id == NovaMartProduct.category_id)
+        .outerjoin(NovaMartInventory, NovaMartInventory.product_id == NovaMartProduct.id)
+        .outerjoin(NovaMartWarehouse, NovaMartWarehouse.id == NovaMartInventory.warehouse_id)
+        .where(NovaMartProduct.is_active.is_(True))
+        .order_by(NovaMartProduct.name, NovaMartWarehouse.name)
+    ).all()
+    products: dict[str, dict[str, object]] = {}
+    for row in product_rows:
+        product = products.setdefault(
+            row[0],
+            {
+                "id": row[0],
+                "name": row[1],
+                "price": str(row[2]),
+                "category": row[3],
+                "stock_locations": [],
+            },
+        )
+        if row[4] is not None:
+            product["stock_locations"].append(
+                {
+                    "warehouse_id": row[4],
+                    "warehouse": row[5],
+                    "quantity_on_hand": int(row[6]),
+                    "reorder_level": int(row[7]),
+                }
+            )
+    campaigns = [
+        {"id": campaign.id, "name": campaign.name, "channel": campaign.channel}
+        for campaign in session.scalars(
+            select(NovaMartCampaign)
+            .where(NovaMartCampaign.store_id == store.id)
+            .order_by(NovaMartCampaign.name)
+        )
+    ]
+    return {
+        "available": True,
+        "store": store.name,
+        "currency": store.currency,
+        "timezone": store.timezone,
+        "products": list(products.values()),
+        "campaigns": campaigns,
+    }
 
 
 def create_run(
@@ -160,7 +277,7 @@ def get_run(
     actor: User | None = None,
 ) -> dict[str, object]:
     run = session.get(SimulationRun, run_id)
-    if run is None or (actor is not None and actor.role != "ADMIN" and actor.id != run.created_by):
+    if run is None or (actor is not None and not _can_read_run(session, actor, run)):
         raise ApiError(404, "RESOURCE_NOT_FOUND", "The requested simulation run was not found.")
     event_count = session.scalar(
         select(func.count(SimulationEvent.id)).where(SimulationEvent.simulation_run_id == run.id)
@@ -191,11 +308,27 @@ def list_runs(session: Session, actor: User) -> list[dict[str, object]]:
     runs = list(
         session.scalars(
             select(SimulationRun)
-            .where(SimulationRun.created_by == actor.id)
+            .join(SimulationScenario, SimulationScenario.id == SimulationRun.scenario_id)
+            .where(
+                or_(
+                    SimulationRun.created_by == actor.id,
+                    (SimulationScenario.scenario_key == "novamart-imported-operations-v1")
+                    & (actor.role == "OPS_MANAGER"),
+                )
+            )
             .order_by(SimulationRun.created_at.desc())
         )
     )
     return [get_run(session, run.id, actor) for run in runs]
+
+
+def _can_read_run(session: Session, actor: User, run: SimulationRun) -> bool:
+    if actor.role == "ADMIN" or actor.id == run.created_by:
+        return True
+    if actor.role != "OPS_MANAGER":
+        return False
+    scenario = session.get(SimulationScenario, run.scenario_id)
+    return scenario is not None and scenario.scenario_key == "novamart-imported-operations-v1"
 
 
 def list_run_events(
@@ -208,7 +341,7 @@ def list_run_events(
     event_type: str | None = None,
 ) -> list[dict[str, object]]:
     run = session.get(SimulationRun, run_id)
-    if run is None or (actor.role != "ADMIN" and run.created_by != actor.id):
+    if run is None or not _can_read_run(session, actor, run):
         raise ApiError(404, "RESOURCE_NOT_FOUND", "The requested simulation run was not found.")
     query = select(SimulationEvent).where(SimulationEvent.simulation_run_id == run_id)
     if event_type is not None:

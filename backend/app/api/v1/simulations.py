@@ -16,6 +16,7 @@ from app.simulation.service import (
     create_scenario,
     enrich_run_support_event,
     get_run,
+    list_novamart_simulation_catalog,
     list_run_events,
     list_runs,
     list_scenarios,
@@ -52,6 +53,14 @@ def get_scenarios(
     session: Session = Depends(get_session),
 ) -> list[dict[str, object]]:
     return [_scenario_response(item) for item in list_scenarios(session)]
+
+
+@router.get("/catalog")
+def get_simulation_catalog(
+    _: User = Depends(simulation_operators),
+    session: Session = Depends(get_session),
+) -> dict[str, object]:
+    return list_novamart_simulation_catalog(session)
 
 
 @router.post("/runs", status_code=status.HTTP_201_CREATED)

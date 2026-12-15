@@ -147,10 +147,14 @@ def _apply_simulated_effect(
     proposal: ActionProposal,
     execution: ActionExecution,
     payload: ActionPayload,
+    configuration: SimulationConfig,
 ) -> dict[str, Any]:
     now = datetime.now(UTC)
     base_key = f"action:{proposal.id}:v{proposal.version}"
+    products = {product.product_key: product for product in configuration.products}
+    campaigns = {campaign.campaign_key: campaign for campaign in configuration.campaigns}
     if isinstance(payload, RestockProduct):
+        product = products[payload.product_key]
         key = f"{base_key}:restock"
         session.add(
             _action_event(
@@ -162,14 +166,22 @@ def _apply_simulated_effect(
                 now,
                 {
                     "product_key": payload.product_key,
+                    "source_product_id": product.source_product_id,
+                    "source_warehouse_id": product.source_warehouse_id,
                     "movement_type": "approved_restock",
                     "units_delta": payload.quantity,
                     "reason": payload.reason,
                 },
             )
         )
-        return {"product_key": payload.product_key, "stock_added": payload.quantity}
+        return {
+            "product_key": payload.product_key,
+            "source_product_id": product.source_product_id,
+            "source_warehouse_id": product.source_warehouse_id,
+            "stock_added": payload.quantity,
+        }
     if isinstance(payload, PauseCampaign):
+        campaign = campaigns[payload.campaign_key]
         key = f"{base_key}:pause"
         session.add(
             _action_event(
@@ -179,11 +191,20 @@ def _apply_simulated_effect(
                 "campaign.status",
                 payload.campaign_key,
                 now,
-                {"status": "PAUSED", "reason": payload.reason},
+                {
+                    "status": "PAUSED",
+                    "source_campaign_id": campaign.source_campaign_id,
+                    "reason": payload.reason,
+                },
             )
         )
-        return {"campaign_key": payload.campaign_key, "status": "PAUSED"}
+        return {
+            "campaign_key": payload.campaign_key,
+            "source_campaign_id": campaign.source_campaign_id,
+            "status": "PAUSED",
+        }
     if isinstance(payload, UpdateReorderLevel):
+        product = products[payload.product_key]
         key = f"{base_key}:reorder"
         session.add(
             _action_event(
@@ -195,6 +216,8 @@ def _apply_simulated_effect(
                 now,
                 {
                     "product_key": payload.product_key,
+                    "source_product_id": product.source_product_id,
+                    "source_warehouse_id": product.source_warehouse_id,
                     "movement_type": "approved_reorder_level_update",
                     "units_delta": 0,
                     "reorder_level": payload.new_reorder_level,
@@ -204,6 +227,8 @@ def _apply_simulated_effect(
         )
         return {
             "product_key": payload.product_key,
+            "source_product_id": product.source_product_id,
+            "source_warehouse_id": product.source_warehouse_id,
             "reorder_level": payload.new_reorder_level,
         }
     if isinstance(payload, CreateSupportTicket):
@@ -247,6 +272,9 @@ def _apply_simulated_effect(
                 {
                     "status": "DISCOUNT_ACTIVE",
                     "product_keys": payload.product_keys,
+                    "source_product_ids": [
+                        products[key].source_product_id for key in payload.product_keys
+                    ],
                     "discount_type": payload.discount_type,
                     "value": str(payload.value),
                     "currency": payload.currency,
@@ -256,7 +284,11 @@ def _apply_simulated_effect(
                 },
             )
         )
-        return {"promotion_key": promo_key, "status": "DISCOUNT_ACTIVE"}
+        return {
+            "promotion_key": promo_key,
+            "source_product_ids": [products[key].source_product_id for key in payload.product_keys],
+            "status": "DISCOUNT_ACTIVE",
+        }
     raise ActionValidationError("The requested action has no registered simulated adapter.")
 
 
@@ -591,7 +623,9 @@ def execute_approved_action(
         normalized, current_hash = canonical_payload(proposal.action_type, payload_model)
         if current_hash != proposal.payload_hash or normalized != proposal.payload:
             raise ActionValidationError("The proposal payload failed its integrity check.")
-        run, _ = validate_run_target(session, executor, proposal.action_type, payload_model)
+        run, configuration = validate_run_target(
+            session, executor, proposal.action_type, payload_model
+        )
         if run.id != proposal.simulation_run_id:
             raise ActionValidationError("The simulation run does not match the submitted proposal.")
 
@@ -607,7 +641,9 @@ def execute_approved_action(
         )
         session.add(execution)
         session.flush()
-        result = _apply_simulated_effect(session, run, proposal, execution, payload_model)
+        result = _apply_simulated_effect(
+            session, run, proposal, execution, payload_model, configuration
+        )
         execution.status = "EXECUTED"
         execution.result = result
         execution.completed_at = datetime.now(UTC)

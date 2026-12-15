@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 from sqlalchemy import create_engine, func, select
@@ -16,6 +17,7 @@ from app.database.models.commerce import (
 )
 from app.database.models.core import User
 from app.database.models.simulation import SimulationActionResult, SimulationEvent
+from app.ingestion.novamart_importer import load_novamart_dataset
 from app.simulation.generators import GENERATOR_VERSION, generate_events
 from app.simulation.narrative import enrich_support_narrative
 from app.simulation.schemas import (
@@ -31,7 +33,7 @@ def _configuration() -> SimulationConfig:
         {
             "start_date": "2018-01-01",
             "duration_days": 3,
-            "currency": "BRL",
+            "currency": "INR",
             "products": [
                 {
                     "product_key": "synthetic-product-1",
@@ -81,7 +83,89 @@ def test_generators_reproduce_seeded_data_and_obey_domain_invariants() -> None:
             )
 
 
-def test_simulation_runs_are_isolated_and_leave_olist_orders_unchanged() -> None:
+def test_linked_novamart_simulation_uses_catalog_entities(auth_context) -> None:
+    dataset_root = Path(__file__).resolve().parents[2] / "data" / "incoming" / "novamart-v1"
+    with auth_context.app.state.session_factory.begin() as session:
+        load_novamart_dataset(session, dataset_root)
+
+    async def scenario() -> None:
+        transport = httpx.ASGITransport(app=auth_context.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            login = await client.post(
+                "/api/v1/auth/login",
+                json={"email": "admin@example.test", "password": "Admin test password"},
+            )
+            headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+            catalog_response = await client.get("/api/v1/simulations/catalog", headers=headers)
+            assert catalog_response.status_code == 200
+            catalog = catalog_response.json()
+            product = catalog["products"][0]
+            stock = product["stock_locations"][0]
+            campaign = catalog["campaigns"][0]
+            created = await client.post(
+                "/api/v1/simulations/scenarios",
+                headers=headers,
+                json={
+                    "scenario_key": "novamart-linked-test",
+                    "name": "Linked NovaMart what-if",
+                    "description": "Tests real catalog entity linkage.",
+                    "scenario_version": "v1",
+                    "configuration": {
+                        "start_date": "2026-12-14",
+                        "duration_days": 1,
+                        "currency": catalog["currency"],
+                        "products": [
+                            {
+                                "product_key": f"novamart-{product['id']}",
+                                "source_product_id": product["id"],
+                                "source_warehouse_id": stock["warehouse_id"],
+                                "unit_price": product["price"],
+                                "opening_stock": stock["quantity_on_hand"],
+                                "reorder_level": stock["reorder_level"],
+                                "max_daily_demand": 1,
+                            }
+                        ],
+                        "campaigns": [
+                            {
+                                "campaign_key": f"novamart-{campaign['id']}",
+                                "source_campaign_id": campaign["id"],
+                                "channel": campaign["channel"],
+                                "daily_impressions": 10,
+                                "click_rate_bps": 1000,
+                                "conversion_rate_bps": 1000,
+                                "spend_per_day": "1.00",
+                            }
+                        ],
+                        "tickets_per_day": 0,
+                    },
+                },
+            )
+            assert created.status_code == 201
+            run = await client.post(
+                "/api/v1/simulations/runs",
+                headers=headers,
+                json={"scenario_id": created.json()["id"], "seed": 17},
+            )
+            assert run.status_code == 201
+            events = await client.get(
+                f"/api/v1/simulations/runs/{run.json()['id']}/events?limit=100",
+                headers=headers,
+            )
+            assert events.status_code == 200
+            product_event = next(
+                item for item in events.json() if item["event_type"] == "inventory.snapshot"
+            )
+            campaign_event = next(
+                item for item in events.json() if item["event_type"] == "campaign.metric"
+            )
+            assert product_event["payload"]["source_product_id"] == product["id"]
+            assert product_event["payload"]["source_warehouse_id"] == stock["warehouse_id"]
+            assert campaign_event["payload"]["source_campaign_id"] == campaign["id"]
+
+    asyncio.run(scenario())
+
+
+def test_simulation_runs_are_isolated_and_leave_historical_orders_unchanged() -> None:
     engine = create_engine("sqlite://")
     Base.metadata.create_all(engine)
     with Session(engine, expire_on_commit=False) as session:
@@ -92,17 +176,17 @@ def test_simulation_runs_are_isolated_and_leave_olist_orders_unchanged() -> None
             role="OPS_MANAGER",
         )
         source = DatasetSource(
-            source_id="olist-brazilian-ecommerce",
-            name="Olist",
-            publisher="Olist",
-            source_url="https://example.test/olist",
+            source_id="historical-fixture-source",
+            name="Historical fixture",
+            publisher="Fixture",
+            source_url="https://example.test/historical-fixture",
             license_name="test",
             license_url="https://example.test/license",
             attribution_text="test fixture",
             use_restrictions="test fixture only",
-            geography="Brazil",
-            currency="BRL",
-            source_timezone="UNSPECIFIED",
+            geography="Fixture geography",
+            currency="INR",
+            source_timezone="Asia/Kolkata",
         )
         session.add_all([actor, source])
         session.flush()

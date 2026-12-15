@@ -53,6 +53,8 @@ def generate_events(configuration: SimulationConfig, seed: int) -> list[Generate
             lost_units = demand - fulfilled
             base_payload: dict[str, Any] = {
                 "product_key": product.product_key,
+                "source_product_id": product.source_product_id,
+                "source_warehouse_id": product.source_warehouse_id,
                 "currency": configuration.currency,
                 "unit_price": str(product.unit_price),
                 "demand_units": demand,
@@ -117,6 +119,7 @@ def generate_events(configuration: SimulationConfig, seed: int) -> list[Generate
                     occurred_at=occurred_at,
                     payload={
                         "campaign_key": campaign.campaign_key,
+                        "source_campaign_id": campaign.source_campaign_id,
                         "channel": campaign.channel,
                         "status": "PAUSED" if paused[campaign.campaign_key] else "ACTIVE",
                         "currency": configuration.currency,
