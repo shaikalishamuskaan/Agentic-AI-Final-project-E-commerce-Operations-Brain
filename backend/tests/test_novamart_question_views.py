@@ -327,7 +327,7 @@ def test_sales_modes_keep_novamart_historical_and_simulation_separate(auth_conte
         assert len(simulated) == 1
         assert simulated[0].classification.value == "UNKNOWN"
         assert simulated[0].record_origins == ["SIMULATED"]
-        assert "no orders or payment events" in simulated[0].statement
+        assert "no simulated sales events" in simulated[0].statement.casefold()
         assert "historical novamart orders were not used" in simulated[0].statement.casefold()
 
         combined = operation(

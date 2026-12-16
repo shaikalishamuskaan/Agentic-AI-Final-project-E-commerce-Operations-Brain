@@ -1,4 +1,4 @@
-"""Seeded generators for inventory, campaign, and support events."""
+"""Seeded generators for sales, inventory, campaign, payment, and support events."""
 
 import random
 from dataclasses import dataclass
@@ -9,7 +9,7 @@ from typing import Any
 from app.core.time import business_date_utc_bounds
 from app.simulation.schemas import SimulationConfig
 
-GENERATOR_VERSION = "operations-generators-v1"
+GENERATOR_VERSION = "operations-generators-v2"
 MAX_EVENTS_PER_RUN = 50_000
 
 
@@ -29,7 +29,7 @@ def _business_midnight(day: date) -> datetime:
 def generate_events(configuration: SimulationConfig, seed: int) -> list[GeneratedEvent]:
     """Create deterministic structured events for one scenario version and seed."""
     estimated = configuration.duration_days * (
-        len(configuration.products) * 2
+        len(configuration.products) * 5
         + len(configuration.campaigns) * 2
         + configuration.tickets_per_day * 2
     )
@@ -51,10 +51,12 @@ def generate_events(configuration: SimulationConfig, seed: int) -> list[Generate
             fulfilled = min(prior_stock, demand)
             closing_stock = prior_stock - fulfilled
             lost_units = demand - fulfilled
+            simulated_views = demand * randomizer.randint(1, 4) if demand else 0
             base_payload: dict[str, Any] = {
                 "product_key": product.product_key,
                 "source_product_id": product.source_product_id,
                 "source_warehouse_id": product.source_warehouse_id,
+                "business_date": event_day.isoformat(),
                 "currency": configuration.currency,
                 "unit_price": str(product.unit_price),
                 "demand_units": demand,
@@ -86,6 +88,72 @@ def generate_events(configuration: SimulationConfig, seed: int) -> list[Generate
                         "opening_stock": prior_stock,
                         "on_hand": closing_stock,
                         "is_stockout": closing_stock == 0,
+                    },
+                )
+            )
+            order_count = (
+                randomizer.randint(max(1, (fulfilled + 2) // 3), fulfilled) if fulfilled else 0
+            )
+            successful_orders = sum(
+                1 for _ in range(order_count) if randomizer.randrange(10_000) < 9_500
+            )
+            failed_orders = order_count - successful_orders
+            paid_units = round(fulfilled * successful_orders / order_count) if order_count else 0
+            revenue = product.unit_price * paid_units
+            events.append(
+                GeneratedEvent(
+                    event_key=f"sales-daily:{day_index}:{product.product_key}",
+                    event_type="sales.daily",
+                    entity_key=product.product_key,
+                    occurred_at=occurred_at,
+                    payload={
+                        "product_key": product.product_key,
+                        "source_product_id": product.source_product_id,
+                        "business_date": event_day.isoformat(),
+                        "currency": configuration.currency,
+                        "total_orders": order_count,
+                        "paid_orders": successful_orders,
+                        "units_sold": fulfilled,
+                        "paid_units": paid_units,
+                        "gross_revenue": str(revenue),
+                        "net_revenue": str(revenue),
+                    },
+                )
+            )
+            events.append(
+                GeneratedEvent(
+                    event_key=f"payment-daily:{day_index}:{product.product_key}",
+                    event_type="payment.daily",
+                    entity_key=product.product_key,
+                    occurred_at=occurred_at,
+                    payload={
+                        "product_key": product.product_key,
+                        "source_product_id": product.source_product_id,
+                        "business_date": event_day.isoformat(),
+                        "currency": configuration.currency,
+                        "attempts": order_count,
+                        "successful_attempts": successful_orders,
+                        "failed_attempts": failed_orders,
+                        "failure_reasons": (
+                            {"simulated_decline": failed_orders} if failed_orders else {}
+                        ),
+                    },
+                )
+            )
+            events.append(
+                GeneratedEvent(
+                    event_key=f"product-funnel:{day_index}:{product.product_key}",
+                    event_type="product.funnel",
+                    entity_key=product.product_key,
+                    occurred_at=occurred_at,
+                    payload={
+                        "product_key": product.product_key,
+                        "source_product_id": product.source_product_id,
+                        "business_date": event_day.isoformat(),
+                        "views": simulated_views,
+                        "stock_blocked_purchase_intents": lost_units,
+                        "fulfilled_purchase_intents": fulfilled,
+                        "currency": configuration.currency,
                     },
                 )
             )

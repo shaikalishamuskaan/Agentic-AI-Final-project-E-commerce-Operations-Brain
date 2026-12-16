@@ -3,6 +3,7 @@
 import re
 from datetime import date, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -23,11 +24,167 @@ from app.analytics.novamart import (
 )
 from app.analytics.provenance import DataMode
 from app.core.time import business_date_utc_bounds
-from app.database.models import NovaMartCampaign, NovaMartStore
+from app.database.models import (
+    NovaMartCampaign,
+    NovaMartOrder,
+    NovaMartOrderItem,
+    NovaMartPayment,
+    NovaMartProduct,
+    NovaMartStore,
+)
 
 
 def has_novamart_data(session: Session) -> bool:
     return session.scalar(select(NovaMartStore.id).limit(1)) is not None
+
+
+def _product_revenue_declines(session: Session, request: InvestigationRequest) -> Finding:
+    """Compare product-attributed paid revenue on the final day with its prior-week average."""
+    assert request.start_date is not None and request.end_date_exclusive is not None
+    target_day = request.end_date_exclusive - timedelta(days=1)
+    baseline_start = target_day - timedelta(days=7)
+    if baseline_start < PERIOD_START or request.end_date_exclusive > PERIOD_END_EXCLUSIVE:
+        return _unavailable_finding(
+            InvestigationDomain.SALES,
+            request,
+            "Product contributions to the sales change cannot be calculated because the full "
+            "target day and seven-day baseline are not covered.",
+            f"NovaMart source coverage is {PERIOD_START} through "
+            f"{PERIOD_END_EXCLUSIVE - date.resolution}; choose a fully covered comparison window.",
+        )
+    start_at, end_at = business_date_utc_bounds(baseline_start, request.end_date_exclusive)
+    rows = session.execute(
+        select(
+            NovaMartPayment.id,
+            NovaMartPayment.order_id,
+            NovaMartPayment.paid_at,
+            NovaMartPayment.amount,
+            NovaMartOrderItem.id.label("item_id"),
+            NovaMartOrderItem.product_id,
+            NovaMartOrderItem.line_total,
+            NovaMartProduct.name,
+        )
+        .join(NovaMartOrder, NovaMartOrder.id == NovaMartPayment.order_id)
+        .join(NovaMartOrderItem, NovaMartOrderItem.order_id == NovaMartOrder.id)
+        .join(NovaMartProduct, NovaMartProduct.id == NovaMartOrderItem.product_id)
+        .where(
+            NovaMartPayment.status == "successful",
+            NovaMartPayment.paid_at >= start_at,
+            NovaMartPayment.paid_at < end_at,
+            NovaMartOrder.total_amount > 0,
+        )
+        .order_by(NovaMartPayment.paid_at, NovaMartPayment.id, NovaMartProduct.name)
+    ).all()
+    if not rows:
+        return _unavailable_finding(
+            InvestigationDomain.SALES,
+            request,
+            "No successful paid sales were found in the target and baseline dates to compare "
+            "product contributions.",
+            "The product decline comparison requires paid orders with linked order items.",
+        )
+    order_lines: dict[str, dict[str, Decimal]] = {}
+    for row in rows:
+        order_lines.setdefault(row.order_id, {})[str(row.item_id)] = Decimal(row.line_total)
+    daily: dict[date, dict[str, Decimal]] = {}
+    product_names: dict[str, str] = {}
+    payment_ids: list[str] = []
+    for row in rows:
+        paid_at = row.paid_at
+        assert paid_at is not None
+        business_day = paid_at.astimezone(ZoneInfo("Asia/Kolkata")).date()
+        line_total = sum(order_lines[row.order_id].values(), Decimal("0"))
+        allocated = (
+            Decimal(row.amount) * Decimal(row.line_total) / line_total
+            if line_total
+            else Decimal("0")
+        )
+        daily.setdefault(business_day, {})[row.product_id] = (
+            daily.setdefault(business_day, {}).get(row.product_id, Decimal("0")) + allocated
+        )
+        product_names[row.product_id] = row.name
+        if str(row.id) not in payment_ids:
+            payment_ids.append(str(row.id))
+    baseline_days = [baseline_start + timedelta(days=offset) for offset in range(7)]
+    declines: list[tuple[str, Decimal, Decimal, Decimal]] = []
+    for product_id, name in product_names.items():
+        baseline_average = sum(
+            (daily.get(day, {}).get(product_id, Decimal("0")) for day in baseline_days),
+            Decimal("0"),
+        ) / Decimal(7)
+        target_revenue = daily.get(target_day, {}).get(product_id, Decimal("0"))
+        if baseline_average > target_revenue:
+            declines.append(
+                (product_id, baseline_average, target_revenue, baseline_average - target_revenue)
+            )
+    declines.sort(key=lambda item: (-item[3], product_names[item[0]]))
+    limit = _requested_product_limit(request.question.casefold()) or 5
+    selected = declines[:limit]
+    if not selected:
+        statement = (
+            f"No product's paid revenue on {target_day} was below its preceding seven-day "
+            "daily average."
+        )
+    else:
+        details = "; ".join(
+            f"{product_names[product_id]}: INR {current:.2f} versus INR {baseline:.2f}/day "
+            f"(down INR {drop:.2f})"
+            for product_id, baseline, current, drop in selected
+        )
+        statement = (
+            f"Largest product-level paid-revenue declines on {target_day} versus the prior "
+            f"seven-day average: {details}. This is descriptive and does not identify a cause."
+        )
+    evidence = EvidenceReference(
+        evidence_id=f"novamart:product-paid-revenue-change:{baseline_start}:{target_day}",
+        domain=InvestigationDomain.SALES,
+        record_type="product_paid_revenue_change",
+        record_ids=payment_ids[:200],
+        aggregate_query=(
+            "Allocate each successful order payment to its product lines by line-total share; "
+            "compare target business date with preceding seven-day daily averages."
+        ),
+        record_origin=["HISTORICAL"],
+        source_dataset="novamart-synthetic-v1",
+        period_start=start_at,
+        period_end_exclusive=end_at,
+        currency="INR",
+        metric_version="novamart-product-paid-sales-v1",
+        limitations=[
+            "The source is synthetic NovaMart data, not verified real store history.",
+            "Revenue is allocated by line-total share; product-level refund attribution is "
+            "unavailable.",
+            "The comparison is descriptive and does not establish why sales changed.",
+        ],
+    )
+    metrics = [
+        MetricObservation(
+            metric_name="product_paid_revenue_change",
+            value=str((target - baseline).quantize(Decimal("0.01"))),
+            unit="INR",
+            currency="INR",
+            period_start=baseline_start,
+            period_end_exclusive=request.end_date_exclusive,
+            dimensions={"product": product_names[product_id], "target_day": str(target_day)},
+            metric_version="novamart-product-paid-sales-v1",
+        )
+        for product_id, baseline, target, _drop in selected
+    ]
+    return Finding(
+        finding_id=f"novamart-product-paid-revenue-change-{target_day}",
+        domain=InvestigationDomain.SALES,
+        statement=statement,
+        classification=FindingClassification.OBSERVED_FACT,
+        evidence=[evidence],
+        metrics=metrics,
+        record_origins=["HISTORICAL"],
+        confidence=1,
+        confidence_explanation=(
+            "Paid order amounts are deterministically allocated to linked product lines for "
+            "the compared dates."
+        ),
+        limitations=evidence.limitations,
+    )
 
 
 def _unavailable_finding(
@@ -52,8 +209,18 @@ def _unavailable_finding(
 
 
 def _requested_product_limit(text: str) -> int | None:
-    words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
-             "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+    words = {
+        "one": 1,
+        "two": 2,
+        "three": 3,
+        "four": 4,
+        "five": 5,
+        "six": 6,
+        "seven": 7,
+        "eight": 8,
+        "nine": 9,
+        "ten": 10,
+    }
     match = re.search(
         r"\b(?:top|first|any|only|give|show|list|retrieve|return|are|of)\s+(\d{1,2})\b|"
         r"\b(\d{1,2})\s+(?:products?|items?|results?)\b",
@@ -329,20 +496,16 @@ def novamart_findings(
         r"\bcontribut\w*\b.*\b(drop|declin\w*)\b|\b(drop|declin\w*)\b.*\bcontribut\w*\b",
         text,
     ):
-        return [
-            _unavailable_finding(
-                domain,
-                request,
-                "The source cannot attribute a revenue drop to specific products over time.",
-                "Product sales can be ranked for a period, but product-level changes between "
-                "comparison periods are not available in this finding.",
-            )
-        ]
-    if domain is InvestigationDomain.SALES and re.search(
-        r"\bfewer orders?\b.*\blower order value\b|"
-        r"\blower order value\b.*\bfewer orders?\b",
-        text,
-    ) and not re.search(r"\b(compare|versus|vs\.?|between)\b", text):
+        return [_product_revenue_declines(session, request)]
+    if (
+        domain is InvestigationDomain.SALES
+        and re.search(
+            r"\bfewer orders?\b.*\blower order value\b|"
+            r"\blower order value\b.*\bfewer orders?\b",
+            text,
+        )
+        and not re.search(r"\b(compare|versus|vs\.?|between)\b", text)
+    ):
         return [
             _unavailable_finding(
                 domain,
@@ -353,9 +516,11 @@ def novamart_findings(
                 "average paid order value across both periods.",
             )
         ]
-    if domain is InvestigationDomain.SALES and re.search(
-        r"\b(anomal\w*|normal)\b", text
-    ) and not re.search(r"\b(yesterday|today|on \d{4}-\d{2}-\d{2})\b", text):
+    if (
+        domain is InvestigationDomain.SALES
+        and re.search(r"\b(anomal\w*|normal)\b", text)
+        and not re.search(r"\b(yesterday|today|on \d{4}-\d{2}-\d{2})\b", text)
+    ):
         return [
             _unavailable_finding(
                 domain,
@@ -365,9 +530,11 @@ def novamart_findings(
                 "baseline.",
             )
         ]
-    if domain is InvestigationDomain.SALES and re.search(
-        r"\bhigher than usual\b|\bmore than usual\b|\busual\b", text
-    ) and re.search(r"\b(refund|return)\w*\b", text):
+    if (
+        domain is InvestigationDomain.SALES
+        and re.search(r"\bhigher than usual\b|\bmore than usual\b|\busual\b", text)
+        and re.search(r"\b(refund|return)\w*\b", text)
+    ):
         return [
             _unavailable_finding(
                 domain,
@@ -444,14 +611,14 @@ def novamart_findings(
         )
     if domain is InvestigationDomain.MARKETING and re.search(r"\b(paused|pause)\b", text):
         status_rows = session.execute(
-            select(NovaMartCampaign.name, NovaMartCampaign.status).order_by(
-                NovaMartCampaign.name
-            )
+            select(NovaMartCampaign.name, NovaMartCampaign.status).order_by(NovaMartCampaign.name)
         ).all()
         if status_rows:
-            statement += " Current catalog campaign statuses: " + "; ".join(
-                f"{name}: {status}" for name, status in status_rows
-            ) + "."
+            statement += (
+                " Current catalog campaign statuses: "
+                + "; ".join(f"{name}: {status}" for name, status in status_rows)
+                + "."
+            )
         limitations.append(
             "Historical campaign records provide current status, not a dated status-change log; "
             "they cannot prove whether a campaign was paused on a specific past day."
@@ -459,8 +626,11 @@ def novamart_findings(
     extra_metrics: list[MetricObservation] = []
     requested_limit = _requested_product_limit(text)
     asks_low_rating = bool(
-        re.search(r"\b(least|lowest|worst|low(?:est)?)\b.{0,35}\b(rated|rating|ratings)\b|"
-                  r"\b(rated|rating|ratings)\b.{0,35}\b(least|lowest|worst)\b", text)
+        re.search(
+            r"\b(least|lowest|worst|low(?:est)?)\b.{0,35}\b(rated|rating|ratings)\b|"
+            r"\b(rated|rating|ratings)\b.{0,35}\b(least|lowest|worst)\b",
+            text,
+        )
     )
     if domain is InvestigationDomain.SUPPORT and asks_low_rating:
         customer = data["customer_experience"]
@@ -477,17 +647,26 @@ def novamart_findings(
                 for row in selected
             )
             + "."
-            if selected else "No product ratings were recorded in the selected period."
+            if selected
+            else "No product ratings were recorded in the selected period."
         )
         for rank, row in enumerate(selected, start=1):
-            extra_metrics.append(MetricObservation(
-                metric_name="product_average_rating", value=str(row["average_rating"]),
-                unit="rating_out_of_5", period_start=request.start_date,
-                period_end_exclusive=request.end_date_exclusive,
-                dimensions={"product_id": str(row["product_id"]), "product": str(row["product"]),
-                            "review_count": str(row["review_count"]), "rank": str(rank)},
-                metric_version="novamart-kpis-v1",
-            ))
+            extra_metrics.append(
+                MetricObservation(
+                    metric_name="product_average_rating",
+                    value=str(row["average_rating"]),
+                    unit="rating_out_of_5",
+                    period_start=request.start_date,
+                    period_end_exclusive=request.end_date_exclusive,
+                    dimensions={
+                        "product_id": str(row["product_id"]),
+                        "product": str(row["product"]),
+                        "review_count": str(row["review_count"]),
+                        "rank": str(rank),
+                    },
+                    metric_version="novamart-kpis-v1",
+                )
+            )
         limitations.append(
             "Product ratings are averages of reviews recorded in the selected period."
         )
@@ -500,13 +679,9 @@ def novamart_findings(
         assert isinstance(customer, dict)
         review_counts = customer["review_counts_by_product"]
         assert isinstance(review_counts, list)
-        minimum_review_count = (
-            int(review_counts[0]["review_count"]) if review_counts else 0
-        )
+        minimum_review_count = int(review_counts[0]["review_count"]) if review_counts else 0
         all_least_reviewed = [
-            row
-            for row in review_counts
-            if int(row["review_count"]) == minimum_review_count
+            row for row in review_counts if int(row["review_count"]) == minimum_review_count
         ]
         least_reviewed = (
             all_least_reviewed[:requested_limit] if requested_limit else all_least_reviewed
@@ -515,8 +690,7 @@ def novamart_findings(
             f"{len(least_reviewed)} product(s) with the fewest reviews "
             f"({minimum_review_count}) in the selected period: "
             + "; ".join(
-                f"{row['product']} ({row['review_count']} reviews)"
-                for row in least_reviewed
+                f"{row['product']} ({row['review_count']} reviews)" for row in least_reviewed
             )
             + "."
             if least_reviewed
@@ -542,9 +716,11 @@ def novamart_findings(
             "Review counts are scoped to the selected period; zero means no review record was "
             "found for that product in this dataset and period."
         )
-    if domain is InvestigationDomain.SUPPORT and re.search(
-        r"\b(complaints?|tickets?)\b", text
-    ) and re.search(r"\b(increas\w*|higher|more|compare)\b", text):
+    if (
+        domain is InvestigationDomain.SUPPORT
+        and re.search(r"\b(complaints?|tickets?)\b", text)
+        and re.search(r"\b(increas\w*|higher|more|compare)\b", text)
+    ):
         target_day = request.end_date_exclusive - timedelta(days=1)
         prior_start = target_day - timedelta(days=7)
         if prior_start < PERIOD_START or target_day >= PERIOD_END_EXCLUSIVE:
@@ -599,9 +775,7 @@ def novamart_findings(
             recent_start = request.end_date_exclusive - timedelta(days=7)
             prior_start = recent_start - timedelta(days=7)
             prior_data = get_novamart_analytics(session, prior_start, recent_start)
-            recent_data = get_novamart_analytics(
-                session, recent_start, request.end_date_exclusive
-            )
+            recent_data = get_novamart_analytics(session, recent_start, request.end_date_exclusive)
             prior_marketing = prior_data.get("marketing", {})
             recent_marketing = recent_data.get("marketing", {})
             if isinstance(prior_marketing, dict) and isinstance(recent_marketing, dict):
@@ -635,9 +809,7 @@ def novamart_findings(
                 ):
                     metric_start = prior_start if window == "previous_week" else recent_start
                     metric_end = (
-                        recent_start
-                        if window == "previous_week"
-                        else request.end_date_exclusive
+                        recent_start if window == "previous_week" else request.end_date_exclusive
                     )
                     extra_metrics.extend(
                         [
@@ -852,8 +1024,7 @@ def novamart_findings(
             revenue_rows = sales["paid_revenue_by_business_date"]
             assert isinstance(order_rows, list) and isinstance(revenue_rows, list)
             orders_by_date = {
-                date.fromisoformat(str(row["date"])): int(row["orders"])
-                for row in order_rows
+                date.fromisoformat(str(row["date"])): int(row["orders"]) for row in order_rows
             }
             revenue_by_date = {
                 date.fromisoformat(str(row["date"])): Decimal(str(row["amount"]))
@@ -895,9 +1066,7 @@ def novamart_findings(
                         if baseline_orders
                         else None
                     )
-                    target_aov = (
-                        target_revenue / Decimal(target_orders) if target_orders else None
-                    )
+                    target_aov = target_revenue / Decimal(target_orders) if target_orders else None
                     if baseline_revenue:
                         change_pct = (target_revenue - baseline_revenue) / baseline_revenue * 100
                         statement += (

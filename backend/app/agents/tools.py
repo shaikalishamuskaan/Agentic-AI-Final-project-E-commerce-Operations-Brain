@@ -26,6 +26,7 @@ from app.analytics.provenance import DataMode, provenance_clause
 from app.core.time import business_date_utc_bounds, source_local_date_bounds
 from app.database.models import User
 from app.database.models.commerce import DatasetSource, Order, OrderItem, Product, Review
+from app.database.models.novamart import NovaMartProduct
 from app.database.models.simulation import SimulationEvent, SimulationRun, SimulationScenario
 
 MAX_SIMULATION_EVIDENCE_ROWS = 10_000
@@ -187,6 +188,17 @@ def _event_rows(
     )
     truncated = len(rows) > MAX_SIMULATION_EVIDENCE_ROWS
     return rows[:MAX_SIMULATION_EVIDENCE_ROWS], truncated
+
+
+def _simulation_run_currency(session: Session, run_id) -> str | None:
+    if run_id is None:
+        return None
+    run = session.get(SimulationRun, run_id)
+    scenario = session.get(SimulationScenario, run.scenario_id) if run is not None else None
+    currency = scenario.configuration.get("currency") if scenario is not None else None
+    if isinstance(currency, str) and len(currency) == 3 and currency.isupper():
+        return currency
+    return None
 
 
 def _event_evidence(
@@ -690,14 +702,101 @@ def inventory_findings(
         token in request.question.casefold()
         for token in ("viewed", "product view", "browse", "not purchased", "conversion")
     ):
+        events, truncated = _event_rows(session, request, ("product.funnel",))
+        if not events:
+            return [
+                _unknown(
+                    InvestigationDomain.INVENTORY,
+                    "inventory-no-view-conversion-source",
+                    "No simulated product funnel events were found for this run and period.",
+                    "Only runs produced by the product-funnel generator can answer this "
+                    "question, and its views are modeled rather than observed.",
+                )
+            ]
+        grouped: dict[str, dict[str, int]] = {}
+        product_ids: dict[str, str] = {}
+        for event in events:
+            item = grouped.setdefault(
+                event.entity_key,
+                {
+                    "views": 0,
+                    "stock_blocked_purchase_intents": 0,
+                    "fulfilled_purchase_intents": 0,
+                },
+            )
+            for key in item:
+                item[key] += int(event.payload.get(key, 0))
+            if event.payload.get("source_product_id"):
+                product_ids[event.entity_key] = str(event.payload["source_product_id"])
+        names_by_id = (
+            {
+                str(product_id): name
+                for product_id, name in session.execute(
+                    select(NovaMartProduct.id, NovaMartProduct.name).where(
+                        NovaMartProduct.id.in_(set(product_ids.values()))
+                    )
+                ).all()
+            }
+            if product_ids
+            else {}
+        )
+        ranked = sorted(
+            grouped.items(),
+            key=lambda pair: (-pair[1]["stock_blocked_purchase_intents"], pair[0]),
+        )
+        limits = [
+            "Views and stock-blocked purchase intents are synthetic model outputs, not observed "
+            "customer sessions or verified lost sales."
+        ]
+        if truncated:
+            limits.append("Event inspection was capped at 10,000 rows.")
+        evidence = _event_evidence(
+            InvestigationDomain.INVENTORY,
+            request,
+            events,
+            "simulated_product_funnel",
+            "Sum generated product views and stock-blocked purchase intents for this run and "
+            "period.",
+            limitations=limits,
+        )
+        detail_rows = []
+        for key, values in ranked[:5]:
+            display_name = names_by_id.get(product_ids.get(key, ""), key)
+            detail_rows.append(
+                f"{display_name}: {values['views']} modeled views, "
+                f"{values['stock_blocked_purchase_intents']} stock-blocked purchase intents"
+            )
+        details = "; ".join(detail_rows)
+        observations = [
+            MetricObservation(
+                metric_name="stock_blocked_purchase_intents",
+                value=str(values["stock_blocked_purchase_intents"]),
+                unit="simulated_units",
+                period_start=request.start_date,
+                period_end_exclusive=request.end_date_exclusive,
+                dimensions={"product_key": key},
+                metric_version="simulation-funnel-v1",
+            )
+            for key, values in ranked[:5]
+        ]
         return [
-            _unknown(
-                InvestigationDomain.INVENTORY,
-                "inventory-no-view-conversion-source",
-                "This run cannot identify products viewed but not purchased because of stock "
-                "issues.",
-                "The simulation contains no product-view, cart, or stock-linked conversion "
-                "events.",
+            Finding(
+                finding_id="inventory-simulated-product-funnel",
+                domain=InvestigationDomain.INVENTORY,
+                statement=(
+                    "Generated product funnel results, ranked by modeled stock-blocked demand: "
+                    f"{details}."
+                ),
+                classification=FindingClassification.OBSERVED_FACT,
+                evidence=[evidence],
+                metrics=observations,
+                record_origins=["SIMULATED"],
+                confidence=1,
+                confidence_explanation=(
+                    "Values are aggregated from the selected synthetic run, not actual customer "
+                    "analytics."
+                ),
+                limitations=limits,
             )
         ]
     events, truncated = _event_rows(session, request, ("inventory.snapshot", "inventory.movement"))
@@ -715,15 +814,15 @@ def inventory_findings(
     lost_units = sum(int(event.payload.get("lost_units", 0)) for event in snapshots)
     limits = ["Event inspection was capped at 10,000 rows."] if truncated else []
     limits.append(
-        "The archive does not measure lost demand; zero lost_units is not evidence of zero "
-        "unmet demand."
+        "Unfulfilled units are generated model demand, not observed customer demand or verified "
+        "lost sales."
     )
     evidence = _event_evidence(
         InvestigationDomain.INVENTORY,
         request,
         events,
         "inventory_snapshot_and_movement",
-        "Count imported inventory snapshots and sum source-provided lost_units within the "
+        "Count run-scoped inventory snapshots and sum generator-modeled lost_units within the "
         "selected run and dates.",
         limitations=limits,
     )
@@ -734,14 +833,14 @@ def inventory_findings(
             statement=(
                 f"The selected run contains {len(snapshots)} inventory snapshots, "
                 f"{len(stockouts)} zero-on-hand product/warehouse snapshots, and "
-                f"{lost_units} source-reported unfulfilled demand units in the selected period."
+                f"{lost_units} simulated unfulfilled-demand units in the selected period."
             ),
             classification=FindingClassification.OBSERVED_FACT,
             evidence=[evidence],
             record_origins=["SIMULATED"],
             confidence=1,
             confidence_explanation=(
-                "Counts are calculated from the checksum-verified NovaMart simulation events."
+                "Counts are calculated from the selected simulation run's generated events."
             ),
             limitations=limits,
         )
@@ -779,6 +878,12 @@ def marketing_findings(
         for event in events
         if event.event_type == "campaign.status" and event.payload.get("status") == "PAUSED"
     }
+    paused_metric_campaigns: set[str] = set()
+    # A campaign paused earlier can remain paused in daily metric events even when no
+    # pause transition occurred during the selected date window.
+    paused_metric_campaigns.update(
+        event.entity_key for event in metrics if event.payload.get("status") == "PAUSED"
+    )
     if not metrics:
         return [
             _unknown(
@@ -796,13 +901,18 @@ def marketing_findings(
         if len(currency) == 3:
             by_currency.setdefault(currency, []).append(event)
     for currency, rows in sorted(by_currency.items()):
+        attribution_available = all("attributed_revenue" in row.payload for row in rows)
         impressions = sum(int(row.payload.get("impressions", 0)) for row in rows)
         clicks = sum(int(row.payload.get("clicks", 0)) for row in rows)
         conversions = sum(int(row.payload.get("conversions", 0)) for row in rows)
         spend = sum((Decimal(str(row.payload.get("spend", "0"))) for row in rows), Decimal("0"))
-        attributed_revenue = sum(
-            (Decimal(str(row.payload.get("attributed_revenue", "0"))) for row in rows),
-            Decimal("0"),
+        attributed_revenue = (
+            sum(
+                (Decimal(str(row.payload["attributed_revenue"])) for row in rows),
+                Decimal("0"),
+            )
+            if attribution_available
+            else None
         )
         campaign_totals: dict[str, dict[str, Decimal | int | str]] = {}
         for row in rows:
@@ -811,7 +921,7 @@ def marketing_findings(
                 name,
                 {
                     "spend": Decimal("0"),
-                    "revenue": Decimal("0"),
+                    "revenue": Decimal("0") if attribution_available else "not generated",
                     "clicks": 0,
                     "conversions": 0,
                     "channel": str(row.payload.get("channel", "unknown")),
@@ -820,18 +930,24 @@ def marketing_findings(
             bucket["spend"] = Decimal(str(bucket["spend"])) + Decimal(
                 str(row.payload.get("spend", "0"))
             )
-            bucket["revenue"] = Decimal(str(bucket["revenue"])) + Decimal(
-                str(row.payload.get("attributed_revenue", "0"))
-            )
+            if attribution_available:
+                bucket["revenue"] = Decimal(str(bucket["revenue"])) + Decimal(
+                    str(row.payload["attributed_revenue"])
+                )
             bucket["clicks"] = int(bucket["clicks"]) + int(row.payload.get("clicks", 0))
             bucket["conversions"] = int(bucket["conversions"]) + int(
                 row.payload.get("conversions", 0)
             )
         limits = ["Event inspection was capped at 10,000 rows."] if truncated else []
         limits.append(
-            "The archive includes experiment definitions and variants but no variant-level "
-            "outcome metrics; experiment lift is not estimated."
+            "This simulation has no experiment variant outcome metrics; experiment lift is not "
+            "estimated."
         )
+        if not attribution_available:
+            limits.append(
+                "This simulation does not generate campaign-attributed revenue; ROAS cannot be "
+                "calculated from this run."
+            )
         evidence = _event_evidence(
             InvestigationDomain.MARKETING,
             request,
@@ -845,9 +961,23 @@ def marketing_findings(
         )
         ctr = f"{clicks / impressions:.4%}" if impressions else "undefined (zero impressions)"
         conversion = f"{conversions / clicks:.4%}" if clicks else "undefined (zero clicks)"
-        roas = f"{attributed_revenue / spend:.2f}x" if spend else "undefined (zero spend)"
+        attributed_display = (
+            f"{currency} {attributed_revenue}"
+            if attributed_revenue is not None
+            else "not generated"
+        )
+        roas = (
+            f"{attributed_revenue / spend:.2f}x"
+            if attributed_revenue is not None and spend
+            else "undefined (zero spend)"
+            if attributed_revenue is not None
+            else "unavailable (no attributed revenue events)"
+        )
         campaign_display = {
-            name: {key: str(value) for key, value in totals.items()}
+            name: {
+                key: str(value) if isinstance(value, Decimal) else value
+                for key, value in totals.items()
+            }
             for name, totals in sorted(campaign_totals.items())
         }
         findings.append(
@@ -857,10 +987,11 @@ def marketing_findings(
                 statement=(
                     f"Simulated campaigns recorded {impressions} impressions, {clicks} clicks, "
                     f"{conversions} conversions, {currency} {spend} spend, "
-                    f"{currency} {attributed_revenue} "
-                    f"source-attributed revenue (ROAS {roas}), CTR {ctr}, and "
-                    f"conversion per click {conversion}; {len(paused_campaigns)} campaign(s) "
-                    "had an explicit PAUSED status event in the selected period. "
+                    f"{attributed_display} source-attributed revenue "
+                    f"(ROAS {roas}), CTR {ctr}, and "
+                    f"conversion per click {conversion}; {len(paused_metric_campaigns)} "
+                    f"campaign(s) reported PAUSED status, with "
+                    f"{len(paused_campaigns)} pause transition(s) during this period. "
                     "Campaign/channel totals: "
                     f"{campaign_display}."
                 ),
@@ -1275,6 +1406,8 @@ def support_findings(
                 (Decimal(str(event.payload.get("discount_amount", "0"))) for event in promotions),
                 Decimal("0"),
             )
+            run_currency = _simulation_run_currency(session, request.simulation_run_id)
+            money_currency = run_currency or "currency units"
             limits = [
                 "Event inspection was capped at 10,000 rows.",
                 "Simulated tickets are not historical customer support records.",
@@ -1286,6 +1419,7 @@ def support_findings(
                 "simulated_support_tickets",
                 "Count support tickets by category; summarize review ratings, refunds, payment "
                 "failures, and promotion discounts from support.event payloads.",
+                currency=run_currency,
                 limitations=limits,
             )
             findings.append(
@@ -1293,12 +1427,13 @@ def support_findings(
                     finding_id="support-simulated-ticket-summary",
                     domain=InvestigationDomain.SUPPORT,
                     statement=(
-                        f"The selected NovaMart run has {len(tickets)} support tickets, "
-                        f"{len(reviews)} product reviews "
-                        f"(average rating {rating_summary}), and {len(refunds)} refunds "
-                        f"totalling INR {refund_amount}; "
+                        f"The selected simulation run generated {len(tickets)} support "
+                        f"ticket(s), {len(reviews)} review(s) "
+                        f"(average rating {rating_summary}), and {len(refunds)} refund(s) "
+                        f"totalling {money_currency} {refund_amount}; "
                         f"{len(payment_failures)} failed payment attempts; "
-                        f"and {len(promotions)} discounted orders with INR {discount_amount} "
+                        f"and {len(promotions)} discounted order(s) with "
+                        f"{money_currency} {discount_amount} "
                         "discounts. "
                         f"Ticket categories are {dict(sorted(categories.items()))}."
                     ),

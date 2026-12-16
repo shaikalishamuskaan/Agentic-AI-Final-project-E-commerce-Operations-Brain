@@ -89,7 +89,9 @@ class SimulationEvent(Base):
         CheckConstraint("record_origin = 'SIMULATED'", name="ck_simulation_events_origin"),
         CheckConstraint(
             "event_type IN ('inventory.snapshot', 'inventory.movement', "
-            "'campaign.metric', 'campaign.status', 'support.ticket', 'support.event')",
+            "'sales.daily', 'payment.daily', 'product.funnel', 'campaign.metric', "
+            "'campaign.status', "
+            "'support.ticket', 'support.event')",
             name="ck_simulation_events_type",
         ),
         UniqueConstraint("simulation_run_id", "event_key", name="uq_simulation_event_run_key"),

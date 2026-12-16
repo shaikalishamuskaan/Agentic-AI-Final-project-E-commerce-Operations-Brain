@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.audit.service import record_audit_event
 from app.config import Settings
 from app.core.exceptions import ApiError
+from app.core.time import BUSINESS_TIMEZONE_NAME
 from app.database.models.commerce import DatasetSource
 from app.database.models.core import User
 from app.database.models.novamart import (
@@ -288,6 +290,12 @@ def get_run(
         .group_by(SimulationEvent.event_type)
         .order_by(SimulationEvent.event_type)
     ).all()
+    first_event, last_event = session.execute(
+        select(func.min(SimulationEvent.occurred_at), func.max(SimulationEvent.occurred_at)).where(
+            SimulationEvent.simulation_run_id == run.id
+        )
+    ).one()
+    business_timezone = ZoneInfo(BUSINESS_TIMEZONE_NAME)
     return {
         "id": str(run.id),
         "scenario_id": str(run.scenario_id),
@@ -299,6 +307,12 @@ def get_run(
         "status": run.status,
         "event_count": int(event_count or 0),
         "events_by_type": {event_type: count for event_type, count in counts},
+        "coverage_start_date": (
+            first_event.astimezone(business_timezone).date().isoformat() if first_event else None
+        ),
+        "coverage_end_date": (
+            last_event.astimezone(business_timezone).date().isoformat() if last_event else None
+        ),
         "created_at": run.created_at.isoformat() if run.created_at else None,
         "completed_at": run.completed_at.isoformat() if run.completed_at else None,
     }

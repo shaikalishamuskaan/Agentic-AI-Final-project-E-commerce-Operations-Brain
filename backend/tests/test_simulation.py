@@ -70,6 +70,12 @@ def test_generators_reproduce_seeded_data_and_obey_domain_invariants() -> None:
     assert first != changed
     assert all(event.occurred_at.tzinfo is UTC for event in first)
     assert all(event.event_key for event in first)
+    event_types = {event.event_type for event in first}
+    assert {"sales.daily", "payment.daily", "product.funnel"}.issubset(event_types)
+    events_by_key = {
+        (event.event_type, event.entity_key, event.payload.get("business_date")): event
+        for event in first
+    }
     for event in first:
         if event.event_type == "campaign.metric":
             assert event.payload["clicks"] <= event.payload["impressions"]
@@ -81,6 +87,21 @@ def test_generators_reproduce_seeded_data_and_obey_domain_invariants() -> None:
             assert event.payload["lost_units"] == (
                 event.payload["demand_units"] - event.payload["fulfilled_units"]
             )
+        if event.event_type == "sales.daily":
+            payment = events_by_key[
+                ("payment.daily", event.entity_key, event.payload["business_date"])
+            ]
+            inventory = events_by_key[
+                ("inventory.snapshot", event.entity_key, event.payload["business_date"])
+            ]
+            funnel = events_by_key[
+                ("product.funnel", event.entity_key, event.payload["business_date"])
+            ]
+            assert event.payload["total_orders"] == payment.payload["attempts"]
+            assert event.payload["paid_orders"] == payment.payload["successful_attempts"]
+            assert event.payload["units_sold"] == inventory.payload["fulfilled_units"]
+            assert funnel.payload["fulfilled_purchase_intents"] == event.payload["units_sold"]
+            assert funnel.payload["views"] >= funnel.payload["stock_blocked_purchase_intents"]
 
 
 def test_linked_novamart_simulation_uses_catalog_entities(auth_context) -> None:
@@ -266,7 +287,7 @@ def test_simulation_runs_are_isolated_and_leave_historical_orders_unchanged() ->
         )
         assert run_a.id != run_b.id
         assert run_a.status == run_b.status == "COMPLETED"
-        assert len(events_a) == len(events_b) == 22
+        assert len(events_a) == len(events_b) == 31
         assert [event.event_key for event in events_a] == [event.event_key for event in events_b]
         assert [event.payload for event in events_a] == [event.payload for event in events_b]
         assert all(
@@ -361,7 +382,7 @@ def test_simulation_api_requires_operator_role_and_creates_isolated_run(auth_con
             )
             assert response.status_code == 201
             assert response.json()["status"] == "COMPLETED"
-            assert response.json()["event_count"] == 22
+            assert response.json()["event_count"] == 31
             run_id = response.json()["id"]
             tickets = await client.get(
                 f"/api/v1/simulations/runs/{run_id}/events",

@@ -112,4 +112,7 @@ class SimulationRunResponse(BaseModel):
     baseline_origin: str | None
     status: str
     event_count: int
+    events_by_type: dict[str, int] = Field(default_factory=dict)
+    coverage_start_date: date | None = None
+    coverage_end_date: date | None = None
     created_at: str | None = None
