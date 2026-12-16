@@ -1,5 +1,6 @@
 """Query planning with a constrained optional Groq classifier."""
 
+import logging
 import re
 from datetime import UTC, date, datetime, timedelta
 
@@ -22,6 +23,7 @@ from app.database.models.novamart import NovaMartOrder
 from app.database.models.simulation import SimulationEvent
 
 BUSINESS_TZ = BUSINESS_TIMEZONE
+logger = logging.getLogger(__name__)
 DOMAIN_RULES: tuple[tuple[InvestigationDomain, re.Pattern[str]], ...] = (
     (
         InvestigationDomain.SALES,
@@ -72,10 +74,6 @@ DOMAIN_RULES: tuple[tuple[InvestigationDomain, re.Pattern[str]], ...] = (
         ),
     ),
 )
-
-
-class PlannerProviderError(RuntimeError):
-    """The configured language-model planner failed; no report should be emitted."""
 
 
 def rule_domains(question: str) -> list[InvestigationDomain]:
@@ -351,13 +349,23 @@ def build_investigation_plan(
         try:
             draft = _llm_plan(request.question, settings)
         except Exception as error:
-            raise PlannerProviderError("The configured investigation planner failed.") from error
-        # When deterministic cues identify the requested business domains, keep that
-        # routing authoritative; an LLM can otherwise add unrelated domains.
-        selected = set(rule_selected or draft.selected_domains)
-        intent = _question_intent(request.question, list(selected)) if selected else draft.intent
-        investigation_questions = draft.investigation_questions
-        planner = "groq-structured"
+            # Provider outages and rate limits should not prevent evidence tools from
+            # answering questions that deterministic routing can handle.
+            logger.warning(
+                "investigation_planner_fallback",
+                extra={"error_type": type(error).__name__},
+            )
+        else:
+            # When deterministic cues identify the requested business domains, keep that
+            # routing authoritative; an LLM can otherwise add unrelated domains.
+            selected = set(rule_selected or draft.selected_domains)
+            intent = (
+                _question_intent(request.question, list(selected))
+                if selected
+                else draft.intent
+            )
+            investigation_questions = draft.investigation_questions
+            planner = "groq-structured"
 
     if not selected - {InvestigationDomain.GENERAL}:
         selected = {InvestigationDomain.GENERAL}

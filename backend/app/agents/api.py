@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 
 from app.agents.contracts import InvestigationReport, InvestigationRequest
 from app.agents.graph import InvestigationValidationError, invoke_investigation
-from app.agents.planner import PlannerProviderError
 from app.auth.dependencies import get_current_user
 from app.core.exceptions import ApiError
 from app.core.request_context import current_request_id
@@ -154,10 +153,4 @@ def analyze_investigation(
             404,
             "RESOURCE_NOT_FOUND",
             "The selected simulation run was not found.",
-        ) from error
-    except PlannerProviderError as error:
-        raise ApiError(
-            503,
-            "INVESTIGATION_PROVIDER_UNAVAILABLE",
-            "The configured investigation provider is temporarily unavailable.",
         ) from error

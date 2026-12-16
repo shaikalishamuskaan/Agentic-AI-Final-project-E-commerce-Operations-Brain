@@ -1,35 +1,36 @@
 """LangGraph orchestration for bounded, evidence-first investigations."""
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from functools import lru_cache
 from typing import cast
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
 from langchain_groq import ChatGroq
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
+from sqlalchemy import select
 
 from app.agents.contracts import (
     AgentActivity,
     CandidateCause,
+    EvidenceReference,
     Finding,
     FindingClassification,
     InvestigationDomain,
     InvestigationIntent,
     InvestigationReport,
     InvestigationRequest,
+    MetricObservation,
     Recommendation,
     ReflectionDraft,
     ReflectionResult,
     RootCauseAssessment,
 )
 from app.agents.novamart_tools import has_novamart_data, novamart_findings
-from app.agents.planner import (
-    PlannerProviderError,
-    build_investigation_plan,
-    rule_domains,
-)
+from app.agents.planner import build_investigation_plan, rule_domains
 from app.agents.state import GraphRuntime, InvestigationContext, InvestigationState, ToolOperation
 from app.agents.tools import (
     general_findings,
@@ -42,7 +43,9 @@ from app.agents.tools import (
 )
 from app.agents.tracing import investigation_trace_context, investigation_trace_metadata
 from app.analytics.provenance import DataMode
-from app.core.time import BUSINESS_TIMEZONE_NAME
+from app.core.time import BUSINESS_TIMEZONE_NAME, business_date_utc_bounds
+from app.database.models.novamart import NovaMartProduct
+from app.database.models.simulation import SimulationEvent
 
 logger = logging.getLogger(__name__)
 
@@ -72,23 +75,21 @@ def _domain_operation(domain: InvestigationDomain, legacy_operation: ToolOperati
             else:
                 historical = legacy_operation(session, historical_request)
             if domain is InvestigationDomain.PAYMENTS:
-                simulated = [
-                    _payment_coverage_finding(
-                        "Payment attempts are not generated in simulation runs."
-                    )
-                ]
+                simulated = _simulated_commerce_findings(
+                    session, simulated_request, InvestigationDomain.PAYMENTS
+                )
             elif domain is InvestigationDomain.SALES:
-                simulated = [_simulated_sales_unavailable(request)]
+                simulated = _simulated_commerce_findings(
+                    session, simulated_request, InvestigationDomain.SALES
+                )
             else:
                 simulated = legacy_operation(session, simulated_request)
             return historical + simulated
 
         if domain is InvestigationDomain.SALES:
-            return [_simulated_sales_unavailable(request)]
+            return _simulated_commerce_findings(session, request, InvestigationDomain.SALES)
         if domain is InvestigationDomain.PAYMENTS:
-            return [
-                _payment_coverage_finding("Payment attempts are not generated in simulation runs.")
-            ]
+            return _simulated_commerce_findings(session, request, InvestigationDomain.PAYMENTS)
         return legacy_operation(session, request)
 
     return run
@@ -99,16 +100,335 @@ def _simulated_sales_unavailable(request: InvestigationRequest) -> Finding:
         finding_id=f"simulated-sales-unavailable-{request.simulation_run_id}",
         domain=InvestigationDomain.SALES,
         statement=(
-            "Sales cannot be measured for this simulation run because its event generator "
-            "creates inventory, campaign, and support events, but no orders or payment events. "
+            "No simulated sales events were found for this run and date range. "
             "Historical NovaMart orders were not used."
         ),
         classification=FindingClassification.UNKNOWN,
         record_origins=["SIMULATED"],
         confidence=0,
-        confidence_explanation="No simulated order or payment records are generated for this run.",
-        limitations=["This simulation run has no sales/order event source."],
+        confidence_explanation="The selected run contains no sales-order event evidence.",
+        limitations=["No simulated sales events exist in the selected run and date range."],
     )
+
+
+def _simulated_commerce_findings(
+    session, request: InvestigationRequest, domain: InvestigationDomain
+) -> list[Finding]:
+    """Aggregate run-scoped generated sales or payment events without mixing source rows."""
+    assert request.simulation_run_id is not None
+    assert request.start_date is not None and request.end_date_exclusive is not None
+    event_type = "sales.daily" if domain is InvestigationDomain.SALES else "payment.daily"
+    record_type = (
+        "simulated_sales_daily"
+        if domain is InvestigationDomain.SALES
+        else "simulated_payment_daily"
+    )
+    start_at, end_at = business_date_utc_bounds(request.start_date, request.end_date_exclusive)
+    rows = list(
+        session.scalars(
+            select(SimulationEvent)
+            .where(
+                SimulationEvent.simulation_run_id == request.simulation_run_id,
+                SimulationEvent.record_origin == "SIMULATED",
+                SimulationEvent.event_type == event_type,
+                SimulationEvent.occurred_at >= start_at,
+                SimulationEvent.occurred_at < end_at,
+            )
+            .order_by(SimulationEvent.occurred_at, SimulationEvent.event_key)
+        )
+    )
+    if not rows:
+        if domain is InvestigationDomain.SALES:
+            return [_simulated_sales_unavailable(request)]
+        return [
+            _payment_coverage_finding(
+                "No simulated payment events were found for this run and date range."
+            )
+        ]
+
+    keys = (
+        ("total_orders", "paid_orders", "units_sold", "paid_units")
+        if domain is InvestigationDomain.SALES
+        else ("attempts", "successful_attempts", "failed_attempts")
+    )
+    totals = {key: 0 for key in keys}
+    revenue = Decimal("0")
+    by_product: dict[str, Decimal] = {}
+    source_product_ids: dict[str, str] = {}
+    failure_reasons: dict[str, int] = {}
+    daily_orders: dict[date, int] = {}
+    daily_revenue: dict[date, Decimal] = {}
+    daily_product_revenue: dict[date, dict[str, Decimal]] = {}
+    for row in rows:
+        payload = row.payload
+        business_day = payload.get("business_date")
+        day = (
+            date.fromisoformat(str(business_day))
+            if business_day
+            else row.occurred_at.astimezone(ZoneInfo(BUSINESS_TIMEZONE_NAME)).date()
+        )
+        for key in keys:
+            totals[key] += int(payload.get(key, 0))
+        if domain is InvestigationDomain.SALES:
+            amount = Decimal(str(payload.get("net_revenue", "0")))
+            revenue += amount
+            daily_orders[day] = daily_orders.get(day, 0) + int(payload.get("paid_orders", 0))
+            daily_revenue[day] = daily_revenue.get(day, Decimal("0")) + amount
+            name = str(payload.get("product_key") or row.entity_key)
+            by_product[name] = by_product.get(name, Decimal("0")) + amount
+            product_day = daily_product_revenue.setdefault(day, {})
+            product_day[name] = product_day.get(name, Decimal("0")) + amount
+            if payload.get("source_product_id"):
+                source_product_ids[name] = str(payload["source_product_id"])
+        else:
+            reasons = payload.get("failure_reasons", {})
+            if isinstance(reasons, dict):
+                for reason, count in reasons.items():
+                    failed_count = int(count)
+                    if failed_count > 0:
+                        failure_reasons[str(reason)] = (
+                            failure_reasons.get(str(reason), 0) + failed_count
+                        )
+    currency = str(rows[0].payload.get("currency", "INR"))
+    evidence = EvidenceReference(
+        evidence_id=f"{domain.value.lower()}:{request.simulation_run_id}:{record_type}",
+        domain=domain,
+        record_type=record_type,
+        record_ids=[str(row.id) for row in rows[:200]],
+        aggregate_query=f"Sum run-scoped {event_type} events in the requested business-date range.",
+        record_origin=["SIMULATED"],
+        simulation_run_id=request.simulation_run_id,
+        period_start=start_at,
+        period_end_exclusive=end_at,
+        currency=currency,
+        limitations=[
+            "Generated deterministic simulation outcomes; they are not actual store transactions.",
+            "The model has no customer-level sessions, refunds, or attribution proof.",
+        ],
+    )
+    metrics: list[MetricObservation] = []
+    units = {
+        "total_orders": "orders",
+        "paid_orders": "orders",
+        "units_sold": "units",
+        "paid_units": "units",
+        "attempts": "attempts",
+        "successful_attempts": "attempts",
+        "failed_attempts": "attempts",
+    }
+    for key, value in totals.items():
+        metrics.append(
+            MetricObservation(
+                metric_name=key,
+                value=str(value),
+                unit=units[key],
+                period_start=request.start_date,
+                period_end_exclusive=request.end_date_exclusive,
+            )
+        )
+    if domain is InvestigationDomain.SALES:
+        metrics.extend(
+            [
+                MetricObservation(
+                    metric_name="simulated_net_revenue",
+                    value=str(revenue),
+                    unit=currency,
+                    currency=currency,
+                    period_start=request.start_date,
+                    period_end_exclusive=request.end_date_exclusive,
+                ),
+            ]
+        )
+        ranked = sorted(by_product.items(), key=lambda item: (-item[1], item[0]))
+        product_names = (
+            {
+                str(product_id): name
+                for product_id, name in session.execute(
+                    select(NovaMartProduct.id, NovaMartProduct.name).where(
+                        NovaMartProduct.id.in_(set(source_product_ids.values()))
+                    )
+                ).all()
+            }
+            if source_product_ids
+            else {}
+        )
+        display_names_by_key = {
+            key: product_names.get(source_product_ids.get(key, ""), key) for key, _ in ranked
+        }
+        question = request.question.casefold()
+        if ranked and any(
+            term in request.question.casefold() for term in ("product", "products", "item", "items")
+        ):
+            lead = "; ".join(
+                f"{display_names_by_key[key]}: {currency} {value}" for key, value in ranked[:5]
+            )
+            statement = (
+                f"This simulation recorded {totals['total_orders']} orders, including "
+                f"{totals['paid_orders']} paid orders, {totals['units_sold']} units sold, and "
+                f"{currency} {revenue} in simulated net revenue. Product revenue leaders: {lead}."
+            )
+        else:
+            statement = (
+                f"This simulation recorded {totals['total_orders']} orders, including "
+                f"{totals['paid_orders']} paid orders and {totals['units_sold']} units sold. "
+                f"Simulated net revenue was {currency} {revenue}."
+            )
+        if any(
+            term in question
+            for term in (
+                "compare",
+                "drop",
+                "declin",
+                "anomal",
+                "normal",
+                "recover",
+                "trend",
+                "yesterday",
+            )
+        ):
+            selected_days = sorted(daily_revenue)
+            daily_summary = "; ".join(
+                f"{day}: {daily_orders.get(day, 0)} paid orders, "
+                f"{currency} {daily_revenue[day]} revenue"
+                for day in selected_days[-14:]
+            )
+            statement += f" Daily simulated results: {daily_summary}."
+            target_day = request.end_date_exclusive - timedelta(days=1)
+            baseline_days = [
+                day for day in selected_days if target_day - timedelta(days=7) <= day < target_day
+            ]
+            baseline_values = [daily_revenue[day] for day in baseline_days]
+            if baseline_values:
+                baseline_average = sum(baseline_values, Decimal("0")) / Decimal(
+                    len(baseline_values)
+                )
+                target_revenue = daily_revenue.get(target_day, Decimal("0"))
+                change = (
+                    (target_revenue - baseline_average) * Decimal("100") / baseline_average
+                    if baseline_average
+                    else None
+                )
+                if change is not None:
+                    statement += (
+                        f" {target_day} revenue was {change:+.2f}% versus the average of "
+                        f"{len(baseline_values)} available preceding day(s)."
+                    )
+                    baseline_order_average = Decimal(
+                        sum(daily_orders.get(day, 0) for day in baseline_days)
+                    ) / Decimal(len(baseline_days))
+                    target_orders = daily_orders.get(target_day, 0)
+                    target_aov = target_revenue / Decimal(target_orders) if target_orders else None
+                    baseline_order_total = sum(daily_orders.get(day, 0) for day in baseline_days)
+                    baseline_aov = (
+                        sum(baseline_values, Decimal("0")) / Decimal(baseline_order_total)
+                        if baseline_order_total
+                        else None
+                    )
+                    statement += (
+                        f" Paid orders were {target_orders} versus an average of "
+                        f"{baseline_order_average:.2f} per day."
+                    )
+                    if target_aov is not None and baseline_aov is not None:
+                        statement += (
+                            f" Average paid order value was {currency} {target_aov:.2f} "
+                            f"versus {currency} {baseline_aov:.2f} across the baseline."
+                        )
+                    if any(term in question for term in ("product", "products", "contributed")):
+                        product_drops: list[tuple[str, Decimal]] = []
+                        for product_key, product_revenue in by_product.items():
+                            baseline_product = sum(
+                                (
+                                    daily_product_revenue.get(day, {}).get(
+                                        product_key, Decimal("0")
+                                    )
+                                    for day in baseline_days
+                                ),
+                                Decimal("0"),
+                            ) / Decimal(len(baseline_days))
+                            target_product = daily_product_revenue.get(target_day, {}).get(
+                                product_key, Decimal("0")
+                            )
+                            if baseline_product > target_product:
+                                product_drops.append(
+                                    (product_key, baseline_product - target_product)
+                                )
+                        product_drops.sort(key=lambda item: (-item[1], item[0]))
+                        if product_drops:
+                            details = "; ".join(
+                                f"{display_names_by_key[key]}: {currency} {drop:.2f} below baseline"
+                                for key, drop in product_drops[:3]
+                            )
+                            statement += f" Largest modeled product declines: {details}."
+                        else:
+                            statement += " No product had revenue below its available baseline."
+                    if (
+                        any(term in question for term in ("anomal", "normal"))
+                        and len(baseline_values) >= 2
+                    ):
+                        variance = sum(
+                            ((value - baseline_average) ** 2 for value in baseline_values),
+                            Decimal("0"),
+                        ) / Decimal(len(baseline_values))
+                        band = variance.sqrt() * Decimal("2")
+                        flag = (
+                            "outside" if abs(target_revenue - baseline_average) > band else "within"
+                        )
+                        statement += (
+                            f" It is {flag} a simple two-standard-deviation comparison band; "
+                            "this is a short-window screening signal, not a forecast or causal "
+                            "finding."
+                        )
+                        evidence.limitations.append(
+                            "Anomaly screening uses a short seven-day baseline, not a validated "
+                            "statistical forecast."
+                        )
+            for day in selected_days:
+                metrics.append(
+                    MetricObservation(
+                        metric_name="daily_simulated_revenue",
+                        value=str(daily_revenue[day]),
+                        unit=currency,
+                        currency=currency,
+                        period_start=day,
+                        period_end_exclusive=day + timedelta(days=1),
+                    )
+                )
+    else:
+        failed = totals["failed_attempts"]
+        attempts = totals["attempts"]
+        failure_rate = Decimal(failed) * 100 / Decimal(attempts) if attempts else Decimal("0")
+        metrics.append(
+            MetricObservation(
+                metric_name="payment_failure_rate_pct",
+                value=f"{failure_rate:.2f}",
+                unit="percent",
+                period_start=request.start_date,
+                period_end_exclusive=request.end_date_exclusive,
+            )
+        )
+        reason_summary = "; ".join(
+            f"{name}: {count}" for name, count in sorted(failure_reasons.items())
+        )
+        statement = (
+            f"This simulation recorded {attempts} payment attempts: "
+            f"{totals['successful_attempts']} successful and {failed} failed "
+            f"({failure_rate:.2f}% failed). Generated failure reasons: "
+            f"{reason_summary or 'none recorded'}."
+        )
+    return [
+        Finding(
+            finding_id=f"{domain.value.lower()}-simulated-{request.simulation_run_id}",
+            domain=domain,
+            statement=statement,
+            classification=FindingClassification.OBSERVED_FACT,
+            evidence=[evidence],
+            metrics=metrics,
+            record_origins=["SIMULATED"],
+            confidence=1,
+            confidence_explanation="Aggregated from deterministic, run-scoped simulation events.",
+            limitations=evidence.limitations,
+        )
+    ]
 
 
 def _payment_coverage_finding(statement: str) -> Finding:
@@ -136,15 +456,12 @@ def _validate_request(state: InvestigationState, runtime: GraphRuntime) -> dict[
 
 
 def _supervisor(state: InvestigationState, runtime: GraphRuntime) -> dict[str, object]:
-    try:
-        with runtime.context.session_factory() as session:
-            plan = build_investigation_plan(
-                session,
-                state["request"],
-                runtime.context.settings,
-            )
-    except PlannerProviderError as error:
-        raise error
+    with runtime.context.session_factory() as session:
+        plan = build_investigation_plan(
+            session,
+            state["request"],
+            runtime.context.settings,
+        )
     resolved_request = state["request"].model_copy(
         update={"start_date": plan.start_date, "end_date_exclusive": plan.end_date_exclusive}
     )
@@ -244,8 +561,7 @@ def _model_reflection(
             ),
             (
                 "human",
-                f"Question and selected period: {question}\n"
-                f"Evidence summary: {compact_findings}",
+                f"Question and selected period: {question}\nEvidence summary: {compact_findings}",
             ),
         ]
     )
@@ -562,8 +878,45 @@ def _build_report(state: InvestigationState) -> dict[str, object]:
             f"Investigation reviewed {len(observed)} evidence-backed finding(s) across "
             f"{len(source_coverage)} source category/categories."
         )
+        if "business health" in request.question.casefold():
+            domain_labels = {
+                InvestigationDomain.SALES: "Sales",
+                InvestigationDomain.INVENTORY: "Stock",
+                InvestigationDomain.MARKETING: "Campaigns",
+                InvestigationDomain.PAYMENTS: "Payments",
+                InvestigationDomain.SUPPORT: "Customer support",
+            }
+            health_parts = [
+                f"{domain_labels[finding.domain]}: {finding.statement}"
+                for finding in findings
+                if finding.domain in domain_labels and finding.evidence
+            ]
+            if health_parts:
+                mode_label = (
+                    "simulated"
+                    if request.data_mode is DataMode.SIMULATED
+                    else "combined synthetic-source and simulated"
+                    if request.data_mode is DataMode.COMBINED
+                    else "synthetic-source"
+                )
+                summary = (
+                    f"{mode_label.capitalize()} business-health snapshot for "
+                    f"{plan.start_date} through {plan.end_date_exclusive - timedelta(days=1)}: "
+                    + " ".join(health_parts)
+                )
     else:
         summary = "No evidence-backed findings were available for this question and data scope."
+        if request.data_mode is DataMode.HISTORICAL:
+            summary += (
+                " The selected source has no records for this date range. Check the source "
+                "coverage dates in the findings, choose an in-range period, or select Simulation "
+                "only and a run that covers the requested dates."
+            )
+        else:
+            summary += (
+                " Choose a completed simulation run that covers these dates and contains the "
+                "requested event types."
+            )
     if unknown:
         summary += f" {len(unknown)} requested evidence gap(s) remain unresolved."
 
@@ -616,9 +969,7 @@ def _build_report(state: InvestigationState) -> dict[str, object]:
     return {"report": report, "status": "COMPLETED"}
 
 
-def _agent_activity(
-    state: InvestigationState, findings: list[Finding]
-) -> list[AgentActivity]:
+def _agent_activity(state: InvestigationState, findings: list[Finding]) -> list[AgentActivity]:
     """Expose bounded, evidence-linked summaries of each executed graph participant."""
     plan = state["plan"]
     reflection = state.get("reflection")
@@ -669,9 +1020,7 @@ def _agent_activity(
                 "missing_evidence": reflection.missing_evidence if reflection else [],
                 "contradictions": reflection.contradictions if reflection else [],
                 "additional_agents": (
-                    [domain.value for domain in reflection.additional_agents]
-                    if reflection
-                    else []
+                    [domain.value for domain in reflection.additional_agents] if reflection else []
                 ),
                 "reason": reflection.reason if reflection else "Reflection was not run.",
             },

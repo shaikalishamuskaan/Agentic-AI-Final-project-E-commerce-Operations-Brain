@@ -13,7 +13,7 @@ from app.agents.contracts import (
     SupervisorPlanDraft,
 )
 from app.agents.novamart_tools import novamart_findings
-from app.agents.planner import PlannerProviderError, build_investigation_plan
+from app.agents.planner import build_investigation_plan
 from app.config import Settings
 from app.database.models import User
 from app.ingestion.novamart_importer import load_novamart_dataset
@@ -234,7 +234,7 @@ def test_investigation_scope_requires_run_for_simulated_modes() -> None:
         )
 
 
-def test_configured_planner_failure_does_not_fall_back_to_a_report(
+def test_configured_planner_failure_falls_back_to_deterministic_routing(
     auth_context, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from app.agents import planner
@@ -245,17 +245,21 @@ def test_configured_planner_failure_does_not_fall_back_to_a_report(
     monkeypatch.setattr(planner, "_llm_plan", fail_provider)
     session = auth_context.app.state.session_factory()
     try:
-        with pytest.raises(PlannerProviderError):
-            build_investigation_plan(
-                session,
-                InvestigationRequest(question="Review sales and campaigns"),
-                Settings(
-                    _env_file=None,
-                    app_env="test",
-                    groq_api_key=SecretStr("test-only-key"),
-                    groq_model="test-model",
-                ),
-            )
+        plan = build_investigation_plan(
+            session,
+            InvestigationRequest(question="Compare revenue and campaign spend"),
+            Settings(
+                _env_file=None,
+                app_env="test",
+                groq_api_key=SecretStr("test-only-key"),
+                groq_model="test-model",
+            ),
+        )
+        assert set(plan.selected_domains) == {
+            InvestigationDomain.SALES,
+            InvestigationDomain.MARKETING,
+        }
+        assert plan.planner == "rules-v1"
     finally:
         session.close()
 
