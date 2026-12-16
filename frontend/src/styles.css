@@ -217,6 +217,7 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .measured-outcome-editor form .secondary-button { justify-self: start; }
 .investigation-result > p, .investigation-finding > p { margin: 6px 0; line-height: 1.6; }
 .investigation-result > .answer-agents { color: var(--muted); font-size: 12px; }
+.investigation-result > .answer-executive-summary { margin: 10px 0 0; padding: 12px 14px; border-left: 3px solid var(--teal-dark); border-radius: 0 8px 8px 0; background: #f2faf8; color: #304b5e; font-size: 13px; line-height: 1.65; }
 .answer-intro { color: #607487; }
 .answer-point { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .answer-point h4, .answer-next h4 { margin: 0 0 5px; color: var(--teal-800); font-size: 12px; }
@@ -314,6 +315,7 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .run-info span { margin-top: 4px; color: #82919d; font-size: 8px; }
 .run-info span b { padding: 0 3px; color: #c1cad0; }
 .run-info small { margin-top: 4px; color: #a0abb4; font-size: 8px; }
+.run-info .run-coverage { color: #167d72; font-weight: 700; }
 .run-event-count { min-width: 42px; text-align: right; }
 .run-event-count strong, .run-event-count span { display: block; }
 .run-event-count strong { color: #2f796f; font-size: 13px; }

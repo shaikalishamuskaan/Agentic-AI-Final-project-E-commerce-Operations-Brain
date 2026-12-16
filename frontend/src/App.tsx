@@ -27,6 +27,26 @@ const roleLabels: Record<UserRole, string> = {
   ANALYST: "Analyst",
 };
 
+function simulationCoverageLabel(run: SimulationRun): string {
+  if (!run.coverage_start_date || !run.coverage_end_date) return "No dated events";
+  return `Covers ${run.coverage_start_date} to ${run.coverage_end_date}`;
+}
+
+function simulationDomainLabels(run: SimulationRun): string[] {
+  const events = run.events_by_type ?? {};
+  const labels: Array<[string, string[]]> = [
+    ["Sales", ["sales.daily"]],
+    ["Payments", ["payment.daily"]],
+    ["Product funnel", ["product.funnel"]],
+    ["Inventory", ["inventory.snapshot", "inventory.movement"]],
+    ["Campaigns", ["campaign.metric", "campaign.status"]],
+    ["Support", ["support.ticket", "support.event"]],
+  ];
+  return labels
+    .filter(([, eventTypes]) => eventTypes.some((eventType) => (events[eventType] ?? 0) > 0))
+    .map(([label]) => label);
+}
+
 function routeFromLocation(): Route {
   const path = window.location.pathname;
   if (path === "/assistant" || path === "/simulations" || path === "/actions" || path === "/memory" || path === "/users") return path;
@@ -317,7 +337,7 @@ function DashboardPage() {
 
   return (
     <>
-      <PageHeading eyebrow="NOVAMART BUSINESS OVERVIEW" title="A clear view of store operations." description="Historical sales, stock, campaign, payment and customer signals for EPAM Store." action={<button className="secondary-button" onClick={() => void load()} disabled={loading}>Refresh</button>} />
+      <PageHeading eyebrow="NOVAMART SAMPLE BUSINESS OVERVIEW" title="A clear view of store operations." description="Synthetic NovaMart source data for sales, stock, campaigns, payments and customer signals. It is not live EPAM or store data." action={<button className="secondary-button" onClick={() => void load()} disabled={loading}>Refresh</button>} />
       {loading ? <LoadingPanel label="Loading NovaMart data…" /> : error ? <ErrorPanel message={error} retry={() => void load()} /> : data?.coverage === "NO_DATA" ? (
         <div className="empty-dashboard"><span className="eyebrow">DATA NOT LOADED</span><h2>NovaMart history is not available yet.</h2><p>{data.limitations[0]}</p></div>
       ) : data ? (
@@ -582,7 +602,7 @@ function AssistantPage({ user }: { user: CurrentUser }) {
             <div className="chat-empty"><div className="chat-empty-icon">✳</div><h2>Start with a business question.</h2><p>Your conversation history is private to your account and carries its selected data mode.</p><button className="primary-button" onClick={() => void startConversation()}>Start a conversation <span>→</span></button></div>
           ) : (
             <>
-              <div className="chat-header"><div><span className="eyebrow">PRIVATE CONVERSATION</span><h2>{conversations.find((item) => item.id === selectedId)?.title || "New conversation"}</h2></div><span className={`data-badge ${dataMode === "HISTORICAL" ? "historical-badge" : "simulated-badge"}`}>{dataMode}</span></div>
+              <div className="chat-header"><div><span className="eyebrow">PRIVATE CONVERSATION</span><h2>{conversations.find((item) => item.id === selectedId)?.title || "New conversation"}</h2></div><span className={`data-badge ${dataMode === "HISTORICAL" ? "historical-badge" : "simulated-badge"}`}>{dataMode === "HISTORICAL" ? "SYNTHETIC SOURCE" : dataMode}</span></div>
               <div className="message-list">
                 {messages.length === 0 ? <div className="chat-prompt"><span>✳</span><strong>What would you like to understand?</strong><p>Try a question about sales performance, customer feedback or operational coverage.</p></div> : messages.map((message) => {
                   const rawInvestigationId = message.metadata.investigation_id;
@@ -596,6 +616,9 @@ function AssistantPage({ user }: { user: CurrentUser }) {
                           : status === "UNAVAILABLE" ? `Investigation status unavailable: ${result?.error || "try refreshing"}`
                             : status === "NOT_CONFIGURED" ? "Saved only · no investigation was started for this older message"
                               : "";
+                  const showExecutiveSummary = Boolean(
+                    result?.report && /business health|executive summary|summari[sz]/i.test(result.report.question),
+                  );
                   return (
                     <article key={message.id} className="message-row">
                       <div className="message-avatar">{message.role === "USER" ? "Y" : "N"}</div>
@@ -612,6 +635,7 @@ function AssistantPage({ user }: { user: CurrentUser }) {
                             {result.report.agents_consulted.length > 0 && (
                               <p className="answer-agents">Investigated by: {result.report.agents_consulted.map(readableDomain).join(", ")}{result.report.additional_investigation_cycles > 0 ? ` · reflection added ${result.report.additional_investigation_cycles} follow-up check(s)` : ""}</p>
                             )}
+                            {showExecutiveSummary && <p className="answer-executive-summary">{result.report.executive_summary}</p>}
                             <details className="answer-details">
                               <summary>Agent workflow details ({(result.report.agent_activity ?? []).length} steps)</summary>
                               {(result.report.agent_activity ?? []).length > 0 ? (
@@ -664,12 +688,12 @@ function AssistantPage({ user }: { user: CurrentUser }) {
                             <details className="report-evidence answer-details">
                               <summary>See supporting details</summary>
                               <div className="report-context">
-                                <span>{result.report.data_mode === "SIMULATED" ? "Sample data" : result.report.data_mode === "COMBINED" ? "Combined data" : "Historical data"}</span>
+                                <span>{result.report.data_mode === "SIMULATED" ? "Simulation data" : result.report.data_mode === "COMBINED" ? "Synthetic source + simulation" : "Synthetic NovaMart source"}</span>
                                 <span>{result.report.period_start} to {result.report.period_end_exclusive}</span>
                                 <span>{result.report.business_timezone}</span>
                                 <span>Sources: {result.report.source_coverage.map((source) => source.includes("novamart") ? "NovaMart sample" : source).join(", ") || "none"}</span>
                               </div>
-                              <p>{result.report.executive_summary}</p>
+                              {!showExecutiveSummary && <p>{result.report.executive_summary}</p>}
                               {result.report.findings.map((finding) => (
                                 <details className="report-evidence" key={`details-${finding.finding_id}`}>
                                   <summary>{readableDomain(finding.domain)} details</summary>
@@ -711,9 +735,9 @@ function AssistantPage({ user }: { user: CurrentUser }) {
                 <div className="composer-controls">
                   <label className="field-label" htmlFor="assistant-data-mode">Data mode</label>
                   <select id="assistant-data-mode" className="form-select" value={dataMode} onChange={(event) => setDataMode(event.target.value as "HISTORICAL" | "SIMULATED" | "COMBINED")}>
-                    <option value="HISTORICAL">Historical source data</option>
+                    <option value="HISTORICAL">Synthetic NovaMart source data</option>
                     <option value="SIMULATED" disabled={!canUseSimulations}>Simulation only</option>
-                    <option value="COMBINED" disabled={!canUseSimulations}>Historical + simulation</option>
+                    <option value="COMBINED" disabled={!canUseSimulations}>Synthetic source + simulation</option>
                   </select>
                   <div className="date-range-control">
                     <label className="field-label" htmlFor="assistant-start-date">Start date</label>
@@ -727,7 +751,7 @@ function AssistantPage({ user }: { user: CurrentUser }) {
                       <label className="field-label" htmlFor="assistant-simulation-run">Completed simulation run</label>
                       <select id="assistant-simulation-run" className="form-select" value={simulationRunId} onChange={(event) => setSimulationRunId(event.target.value)} disabled={simulationRuns.length === 0}>
                         <option value="">Select a run</option>
-                        {simulationRuns.map((run) => <option value={run.id} key={run.id}>{run.scenario_version} · seed {run.seed} · {run.id}</option>)}
+                        {simulationRuns.map((run) => <option value={run.id} key={run.id}>{simulationCoverageLabel(run)} · {simulationDomainLabels(run).join(", ")} · {run.generator_version} · seed {run.seed}</option>)}
                       </select>
                       {simulationRunsError && <small className="inline-error">{simulationRunsError}</small>}
                       {simulationRuns.length === 0 && !simulationRunsError && <small>Create a completed run from Simulations before investigating simulated data.</small>}
@@ -795,6 +819,13 @@ function plainFindingText(finding: InvestigationReport["findings"][number]): str
     return `The sample includes ${stock[1]} stock checks, with ${stock[2]} showing an item out of stock. The dataset does not measure unmet demand, so it cannot tell us how many sales may have been lost.`;
   }
 
+  const simulatedStock = statement.match(
+    /contains ([\d,]+) inventory snapshots, ([\d,]+) zero-on-hand product\/warehouse snapshots, and ([\d,]+) simulated unfulfilled-demand units/i,
+  );
+  if (finding.domain === "INVENTORY" && simulatedStock) {
+    return `This run has ${simulatedStock[1]} inventory checks, including ${simulatedStock[2]} stockouts and ${simulatedStock[3]} modeled unfulfilled-demand units. These are simulation outputs, not verified lost sales.`;
+  }
+
   const marketing = statement.match(
     /recorded ([\d,]+) impressions, ([\d,]+) clicks, ([\d,]+) conversions, ([A-Z]{3}) ([\d,.]+) spend, ([A-Z]{3}) ([\d,.]+) source-attributed revenue/i,
   );
@@ -809,14 +840,22 @@ function plainFindingText(finding: InvestigationReport["findings"][number]): str
     return `We saw ${support[1]} support requests and ${support[2]} reviews, averaging ${support[3]} out of 5. There were ${support[4]} refunds totalling ${support[5]} ${support[6]}, plus ${support[7]} failed payment attempts. ${support[8]} orders used discounts totalling ${support[9]} ${support[10]}.`;
   }
 
+  const simulatedSupport = statement.match(
+    /generated ([\d,]+) support ticket\(s\), ([\d,]+) review\(s\) \(average rating ([^)]+)\), and ([\d,]+) refund\(s\) totalling ([A-Z]{3}|currency units) ([\d,.]+); ([\d,]+) failed payment attempts; and ([\d,]+) discounted order\(s\) with ([A-Z]{3}|currency units) ([\d,.]+)/i,
+  );
+  if (finding.domain === "SUPPORT" && simulatedSupport) {
+    return `This simulation generated ${simulatedSupport[1]} support ticket(s), ${simulatedSupport[2]} review(s) (average rating ${simulatedSupport[3]}), and ${simulatedSupport[4]} refund(s) totalling ${simulatedSupport[5]} ${simulatedSupport[6]}; ${simulatedSupport[7]} failed payment attempts and ${simulatedSupport[8]} discounted order(s) totalling ${simulatedSupport[9]} ${simulatedSupport[10]} in discounts.`;
+  }
+
   return statement
     .replaceAll("novamart-synthetic-v1", "NovaMart sample data")
     .replaceAll("delivered item GMV", "sales from delivered items")
-    .replaceAll("source-attributed revenue", "sales linked to campaigns")
+    .replaceAll("source-attributed revenue", "campaign-attributed revenue")
     .replaceAll("conversion per click", "conversions per click")
     .replaceAll("CTR", "click rate")
     .replaceAll("zero-on-hand product/warehouse snapshots", "out-of-stock checks")
     .replaceAll("source-reported unfulfilled demand units", "reported unmet demand")
+    .replaceAll("simulated unfulfilled-demand units", "modeled unfulfilled-demand units")
     .replaceAll("The selected simulation run", "This sample");
 }
 
@@ -1022,7 +1061,7 @@ function SimulationsPage() {
               {runs.map((run) => (
                 <article key={run.id} className="run-row">
                   <div className="run-status-icon">✓</div>
-                  <div className="run-info"><strong>{scenarios.find((item) => item.id === run.scenario_id)?.name || "Simulation scenario"}</strong><span>Seed {run.seed} <b>·</b> {run.scenario_version} <b>·</b> {run.generator_version}</span><small>{run.created_at ? new Date(run.created_at).toLocaleString() : "Recently completed"}</small></div>
+                  <div className="run-info"><strong>{scenarios.find((item) => item.id === run.scenario_id)?.name || "Simulation scenario"}</strong><span>Seed {run.seed} <b>·</b> {run.scenario_version} <b>·</b> {run.generator_version}</span><small className="run-coverage">{simulationCoverageLabel(run)}</small><small>Contains: {simulationDomainLabels(run).join(", ") || "No recognized business events"}</small><small>{run.created_at ? new Date(run.created_at).toLocaleString() : "Recently completed"}</small></div>
                   <div className="run-event-count"><strong>{run.event_count}</strong><span>events</span></div>
                 </article>
               ))}

@@ -64,6 +64,21 @@
 - Dataset source/license terms are not supplied in the archive; keep it local pending rights clarification.
 - No Git commits have been made; the user asked to be consulted before commits.
 
+## Simulation coverage extension (2026-12-17)
+
+- Added deterministic, run-scoped daily simulated sales and payment aggregate events derived from synthetic fulfilled demand, including revenue, paid orders, payment failures, and daily business dates.
+- Added a modeled product funnel with generated views and stock-blocked purchase intents. Reports label it as synthetic model output, not observed customer sessions or verified lost sales.
+- Routed simulated and combined sales/payment investigations to the new event aggregates; simulated sales questions can return totals, product revenue leaders, daily comparisons, and a short-window anomaly screening signal. Payment questions report attempts, failures, rates, and generated reasons.
+- Added a historical product-revenue decline analysis that allocates successful paid order amounts across item lines, compares the selected final date with the prior seven-day average, and respects requested result limits.
+- Added an Alembic migration for the additional simulation event types and updated the HLD/LLD, README, and stale simulation-mode expectation.
+- No automated tests were run for this extension. Ruff formatting/lint and the frontend production build passed. The additive event constraint migration was applied locally; Alembic reports the merged revision `865ca37ac1e2` as head. API readiness returned HTTP 200 after restarting API, worker, and frontend. Existing simulation runs created with the prior generator do not contain the new events; create a new run to use these capabilities.
+- Still requires external systems/data for real transactions, observed clickstream, regional analysis, measured experiment variants, and live action execution. No API credentials or provider configuration are present in the project.
+
+## Simulation date coverage display (2026-12-17)
+
+- Simulation run API now reports first/last business dates from run events. Simulation history and Assistant run selection display date coverage, generator version, and detected domains so users can choose a run that includes a requested day such as 2026-12-16.
+- Business-health reports now show their executive summary before the domain findings. Simulation stock demand is labeled as modeled, support refunds/discounts use the run's currency, paused campaign state is distinguished from a pause transition, and missing campaign attribution is reported as unavailable rather than zero. Zero-count payment failure reasons are omitted.
+
 ## Assistant sales-answer repair (2026-12-14)
 
 - Verified causes: planning collapsed most sales requests into one intent; the NovaMart adapter always narrated a generic summary; the report always added an unknown-cause statement and generic recommendation; the frontend rendered those for descriptive questions. The simulation generator creates inventory, campaign, and support events, but no order or payment events.
@@ -75,3 +90,11 @@
 - Added independent SQL comparisons and authenticated API regression questions, plus mode separation checks. The new tests cover the requested sales categories, top products, summary, totals, highest month, monthly change, category leader, refunds, refunded products, quantity leaders, and calendar-year totals.
 - Verification: full backend suite passed (72 tests, one local-Qdrant payload-index warning); Ruff passed; frontend production build passed; frontend scan found no known mojibake markers. The ten requested question shapes were submitted through the authenticated Assistant analyze API in regression tests and matched independent SQL aggregates.
 - No commit has been made.
+# 2026-12-17 validation update
+
+- Added simulated `sales.daily`, `payment.daily`, and `product.funnel` events and updated report tools to use them. Runs that predate these event types continue to show an explicit coverage gap.
+- Made SQLite schema migration portable using Alembic batch constraint changes; confirmed the current database migration head is checked separately during runtime verification.
+- Fixed planner availability: Groq request failures/rate limits now fall back to deterministic query routing, with a warning, instead of failing the entire investigation.
+- Verification: full backend suite 72 passed; Ruff and frontend production build passed; API readiness returned ready/database ok. A live API-to-Temporal simulation investigation completed with five evidence-backed domain findings and persisted report retrieval. Groq was quota-limited during the run; deterministic planner/reflection fallbacks succeeded.
+- Remaining external limits: no live commerce/action adapters, real store transactions, regional sales data, clickstream demand, campaign experiment outcomes, or historical coverage after 2026-11-30. Live provider quotas can still affect optional LLM planning/reflection quality but should not block deterministic evidence investigation.
+

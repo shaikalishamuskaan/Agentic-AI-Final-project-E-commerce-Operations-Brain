@@ -1,471 +1,285 @@
-# AI E-commerce Operations Brain
+﻿# AI E-commerce Operations Brain
 ## High-Level Design (HLD)
 
-**Document version:** 3.0  
-**Status:** Approved-scope design revision — implementation approval remains governed by the user  
-**Business context:** Fictional Indian e-commerce business  
-**Companion document:** [`LLD.md`](LLD.md)
+**Document version:** 3.1 (as-built)
+**Status:** Implementation-aligned architecture
+**Updated:** 2026-12-16
+**Companion:** [LLD_v3.md](LLD_v3.md)
 
 ---
 
-## 1. Purpose
+## 1. Purpose and implementation boundary
 
-The AI E-commerce Operations Brain is an agentic business-operations application. It helps operations teams investigate business performance across sales, inventory, marketing and customer support; identify evidence-supported causes; retrieve lessons from previous incidents; recommend corrective actions; and execute approved actions in a controlled simulated environment.
+AI E-commerce Operations Brain is a single-business operations application. Users ask questions in a private Assistant conversation. The system plans an investigation, calls domain-specific evidence tools, checks evidence coverage, optionally retrieves similar incidents, and returns a source-labelled report. Operators can create and approve simulated operational actions. No action writes to a live commerce, inventory, advertising, payment, or support platform.
 
-It is not intended to be a generic chatbot or an unrestricted autonomous operator. Business facts come from governed data and deterministic tools. Agents plan and interpret evidence, while application services enforce business rules, authorization, approval and execution safety.
+The implemented backend is a modular FastAPI application. A separate Temporal worker runs durable investigations and action approval workflows. PostgreSQL is authoritative for application state and structured records. LangGraph performs bounded investigation orchestration. Qdrant stores the searchable incident-memory index; the incident record and outcomes remain in PostgreSQL.
 
-This HLD describes the system boundary, major components, responsibilities, architecture, data strategy, workflows, security, deployment, quality attributes and delivery approach. The companion LLD specifies module structure, schemas, tables, APIs, graph state, action contracts, workflow activities and test cases. Both documents describe the same system and must be read together.
+This is an as-built document. It describes checked-in code and current local deployment, not the earlier proposed multi-public-dataset architecture. It distinguishes implemented behavior from constraints and gaps.
 
-## 2. Goals and measurable outcomes
+## 2. Current scope and limits
 
-The system must demonstrate:
+Implemented capabilities:
 
-1. Multi-agent investigation with intent classification, specialist routing and parallel work where appropriate.
-2. Cross-domain reasoning grounded in actual retrieved business evidence.
-3. A reproducible multi-source data acquisition pipeline that creates a canonical business dataset without falsely joining unrelated records.
-4. Historical, simulated and carefully controlled combined investigations.
-5. Evidence-backed structured reports that distinguish facts, hypotheses, supported root causes and unknowns.
-6. Similar-incident retrieval and learning from measured outcomes.
-7. Human-approved corrective actions, with no live external business-system changes in the initial release.
-8. Durable long-running execution and approval waiting through Temporal.
-9. Role-based access control, private conversations, auditability and operational observability.
-10. Automated software testing and LLM/agent evaluation.
+- Login, refresh, logout, three static roles, private conversations, audit events, and user administration.
+- NovaMart source archive validation and import into 22 normalized domain tables.
+- Date-aware NovaMart analytics for sales, inventory and procurement, campaigns and promotions, customer support and reviews, refunds, payments, and experiment definitions.
+- Historical, simulation-only, and combined investigation modes with run-scoped simulation evidence.
+- LangGraph planning, specialist routing, evidence reflection, bounded follow-up, root-cause assessment, recommendation generation, and report persistence.
+- Durable Temporal execution for Assistant investigations and simulated action approval/execution.
+- Incident memory with evidence-aware measured outcomes and semantic retrieval.
+- Simulation scenarios, deterministic event generation, approved simulated actions, and run-scoped effects.
+- React/TypeScript pages for Overview, Assistant, Simulations, Action approvals, Incident memory, and Team access.
 
-## 3. Scope
+Current limits:
 
-### 3.1 In scope
+- The only selected source archive is a user-provided, synthetic, fictional single-store dataset. Its original license is not stated. It must not be described as real EPAM or real store history; confirm redistribution rights before sharing the archive.
+- The archive covers 2026-09-02 through 2026-11-30, uses INR and `Asia/Kolkata`, and has no valid region dimension for regional comparisons.
+- The source rows are stored in NovaMart-specific normalized tables. The importer does not currently populate the generic canonical commerce tables. Those tables and their analytics remain in the code for generic/legacy use.
+- In the application, NovaMart source rows are queried in `HISTORICAL` mode and findings use `HISTORICAL` record origin, even though the underlying archive is synthetic. “Historical” means stored source data in this implementation; it does not mean verified real business history.
+- Simulation events cover inventory, generated sales/payment outcomes, campaign metrics/status, and support. Simulated sales/payment metrics are generated model outcomes, not actual transactions. Combined mode reports the synthetic NovaMart source and selected simulation run separately.
+- Observed product clickstream, verified lost demand, region performance, experiment variant outcomes, causal inference, and live-system actions are not implemented as evidence sources. Simulation generates a modeled product funnel, which is explicitly not observed customer behavior.
 
-- One fictional Indian e-commerce business workspace.
-- Sales, order, product, inventory, marketing and customer-support analysis.
-- NovaMart v1 is the only selected dataset; its license is unstated, so it remains local until rights are verified.
-- Canonical data mapping, source provenance, AI-assisted text enrichment and deterministic synthetic operational data.
-- PostgreSQL as the source of truth for structured application and business records.
-- LangGraph Supervisor and specialist agents.
-- Groq inference and Sentence Transformers embeddings.
-- Qdrant semantic incident retrieval.
-- Temporal durable investigation, approval and incident-learning workflows.
-- React + TypeScript + Tailwind CSS dashboard.
-- JWT authentication and exactly three static roles.
-- Simulated corrective-action adapters and append-only audit events.
-- LangSmith tracing, DeepEval evaluation and pytest testing.
-- Docker Compose local deployment; uv Python dependency management.
+## 3. Users and access
 
-### 3.2 Out of scope for initial release
-
-- Live write access to a real commerce platform, ad platform, warehouse or customer-support system.
-- Real refunds, payments, customer notifications or order fulfilment changes.
-- Public self-registration.
-- Dynamic role/permission administration and multi-tenant SaaS support.
-- Microservices, Kubernetes, Kafka, Redis, Elasticsearch and a dedicated distributed analytics platform.
-- Unrestricted agent SQL, autonomous approval or self-approval.
-- Claims that synthetic records are real historical observations.
-- Production-grade forecasting or causal inference without suitable validated data.
-
-## 4. Users and authorization model
-
-Exactly three static roles are supported:
-
-| Role | Capabilities |
+| Role | Implemented access |
 |---|---|
-| `ADMIN` | Full application access; create/deactivate users; view business data; investigate; propose, approve and execute permitted simulated actions; manage application settings. |
-| `OPS_MANAGER` | View business data; investigate; create action proposals; review and approve/reject proposals created by another eligible user; execute approved simulated actions. Cannot manage users or global settings. |
-| `ANALYST` | View business data; run investigations; view authorized reports and incident history. Cannot create action proposals, approve/reject, execute actions or manage users. |
+| `ADMIN` | Application access; manage users; view data; investigate; use simulations, action approvals, and Incident memory. Admin can access user-owned operational resources. |
+| `OPS_MANAGER` | View data; investigate; use simulations; propose/review actions subject to four-eyes checks; create and view own incidents. |
+| `ANALYST` | View data and investigate. Simulation, Action approvals, Incident memory, and Team access are restricted by the current UI/backend role policies. |
 
-The backend enforces every permission. Frontend hiding/disabling controls is only a usability measure. There is no public registration endpoint. An initial ADMIN is provisioned through a documented controlled bootstrap process. ADMIN creates subsequent users.
+Authentication is JWT access tokens plus an HTTP-only refresh cookie. Conversations and most investigations are owner-scoped. Admin has the broader access described in endpoint policies. The UI is not an authorization boundary; FastAPI services enforce roles and ownership.
 
-Conversation records are private to their owner. Business records are shared within the single business workspace subject to role permissions. Investigation reports inherit conversation ownership unless explicitly created as a shared operational incident/report under the documented sharing policy. Sensitive audit and user-management data remain restricted.
-
-## 5. Architecture principles and technology decisions
-
-| Concern | Selected technology / decision | Responsibility |
-|---|---|---|
-| Frontend | React, TypeScript, Tailwind CSS | Business dashboard and user interaction |
-| API/backend | FastAPI, Pydantic | Authentication, authorization, APIs and application use cases |
-| Application persistence | PostgreSQL | Users, conversations, investigations, canonical business data, approvals, incidents and audit |
-| ORM/migrations | SQLAlchemy 2.x, Alembic | Typed persistence and schema evolution |
-| Python tooling | Python 3.13, uv | Runtime and reproducible dependencies |
-| Agent graph | LangGraph | Agent state, routing, parallel specialist work, reflection and report composition |
-| LLM inference | Groq API | Language reasoning and structured text generation where supported by the selected model |
-| Embeddings | Sentence Transformers | Local embedding generation for incident retrieval |
-| Vector store | Qdrant | Semantic vectors and retrieval metadata; not source of truth |
-| Durable workflows | Temporal | Long-running investigation, human approval waits, retries and incident learning |
-| Tracing | LangSmith | Agent/LLM/tool traces and debugging |
-| LLM evaluation | DeepEval | Quality evaluation of generated answers and investigations |
-| Software testing | pytest | Deterministic correctness, integration, security and workflow tests |
-| Local infrastructure | Docker Compose | PostgreSQL, Qdrant, Temporal services, API, worker and frontend |
-
-The application is a **modular monolith**, not a set of business microservices. The FastAPI application and Temporal worker are separate runtime processes because durable work should not block request handling. They share application modules and database contracts.
-
-### 5.1 Clear separation of responsibilities
-
-- **LangGraph** decides which agents/tools should investigate and how evidence is combined. It does not own durable business approval state.
-- **Temporal** coordinates durable process state, retries, timers and human waiting. It does not perform agent reasoning inside workflow definitions.
-- **Groq** provides LLM inference. It is not a database, a source of business facts or a calculator of authoritative KPIs.
-- **Sentence Transformers** creates embeddings. It does not generate business conclusions.
-- **Qdrant** finds semantically similar incidents. PostgreSQL supplies the authoritative incident and outcome records.
-- **LangSmith** traces execution; it is not the business audit ledger.
-- **DeepEval** assesses LLM output quality; it does not replace pytest or deterministic assertions.
-- **pytest** verifies software and business invariants.
-
-## 6. High-level architecture
+## 4. System context and runtime architecture
 
 ```mermaid
-flowchart TB
-    USER[ADMIN / OPS_MANAGER / ANALYST] --> WEB[React + TypeScript + Tailwind]
-    WEB --> API[FastAPI Modular Monolith]
-    API --> AUTH[Authentication and RBAC]
-    API --> APP[Application Services]
-    APP --> PG[(PostgreSQL: application + canonical business data)]
-    APP --> OUTBOX[Transactional Outbox]
-    API --> TEMP[Temporal Server]
-    OUTBOX --> WORKER[Temporal Worker]
-    TEMP <--> WORKER
-    WORKER --> LG[LangGraph Investigation Graph]
-    LG --> SUP[Supervisor]
-    SUP --> AGENTS[Sales / Inventory / Marketing / Support]
-    AGENTS --> TOOLS[Typed Business Tools]
+flowchart LR
+    U[Admin / Ops Manager / Analyst] --> FE[React + TypeScript web app]
+    FE -->|REST /api/v1 with access token| API[FastAPI modular monolith]
+    API --> AUTH[Auth and RBAC]
+    API --> APP[Conversation, dashboard, simulation, action, memory services]
+    APP --> PG[(Application PostgreSQL)]
+    APP --> OB[(Transactional outbox in PostgreSQL)]
+    OB --> WD[Temporal/outbox dispatcher in worker process]
+    WD --> TS[Temporal server]
+    TS --> TW[Temporal worker]
+    TW --> IG[LangGraph investigation graph]
+    TW --> AW[Action approval workflow]
+    IG --> TOOLS[Typed domain evidence tools]
     TOOLS --> PG
-    LG --> MEM[Memory Agent]
-    MEM --> ST[Sentence Transformers]
-    ST --> Q[(Qdrant)]
+    IG --> GROQ[Optional Groq planner/reflection]
+    IG --> LS[Optional LangSmith traces]
+    IG --> MEM[Incident retrieval]
+    MEM --> EMB[Sentence Transformers embeddings]
+    EMB --> Q[(Qdrant vector index)]
     MEM --> PG
-    LG --> GROQ[Groq API]
-    LG --> LS[LangSmith Tracing]
-    WORKER --> PG
-    WORKER --> Q
-    API --> LS
-    ING[Dataset Ingestion and Synthetic Generation] --> PG
-    RAW[(Immutable Raw Dataset Files)] --> ING
-    EVAL[DeepEval + pytest] --> LG
-    EVAL --> PG
+    CLI[One-shot NovaMart importer] --> PG
+    FILES[(Local NovaMart archive)] --> CLI
+    SIM[Simulation service and generators] --> PG
+    AW --> SIM
 ```
 
-### 6.1 Presentation layer
+The Compose stack contains `postgres`, `temporal-postgres`, `temporal`, `qdrant`, `api`, `temporal-worker`, and `frontend`. PostgreSQL application migrations are run through Alembic as an operator/deployment step; the API container does not run migrations automatically. The importer is a CLI operation, not a public ingestion endpoint.
 
-The React application provides login, business overview, conversational investigations, investigation reports, domain dashboards, simulation controls, approval queues, incident history and ADMIN-only user management. It displays the selected data mode and source labels for all material findings. Investigation progress initially uses polling; push-based updates are not required for the first release.
+### Component responsibilities
 
-### 6.2 API and application layer
-
-FastAPI exposes versioned REST APIs. It authenticates users, checks role and resource permissions, validates requests, creates application records, starts Temporal workflows, exposes workflow status, and manages proposals, approvals and audit events. HTTP handlers remain thin; domain logic belongs in application/domain services.
-
-### 6.3 Agent orchestration layer
-
-LangGraph contains a Supervisor and Sales, Inventory, Marketing, Support, Memory and Reflection agents, with dedicated Root Cause Analysis and Action Planning graph nodes. The Supervisor plans the investigation. Independent specialists may run in parallel. The graph merges typed results, asks Reflection to check evidence quality and either requests a bounded additional investigation or passes validated evidence to Root Cause Analysis, Action Planning and report composition. Root Cause Analysis and Action Planning are sequential LangGraph nodes after evidence validation; they are not additional autonomous agents. These are graph nodes, not additional autonomous agents.
-
-Agents cannot execute corrective actions. They can return recommendations or structured draft action candidates. Application services own proposal creation and permissions; Temporal owns durable approval/execution lifecycle.
-
-### 6.4 Business data and tool layer
-
-Agents call narrowly scoped business tools. Tools invoke application services/repositories and return typed data with source provenance, time range, currency and coverage metadata. Agents cannot issue arbitrary SQL or bypass domain validation.
-
-## 7. Data acquisition and unified dataset strategy
-
-### 7.1 Objective
-
-The project requires richer operational coverage than any one public dataset can reliably provide. The design therefore uses multiple public datasets from different domains and produces one **canonical business data model**. It does not concatenate unrelated files or assume that matching column names imply matching entities.
-
-The target domains are:
-
-- Sales and commerce: orders, order items, products, sellers, customers, payments, reviews and fulfilment where available.
-- Inventory: product stock, snapshots, movements, stock-outs and reorder levels where a trustworthy source exists; otherwise controlled simulation.
-- Marketing: campaigns, spend, impressions, clicks, conversions and promotions where a trustworthy source exists; otherwise controlled simulation.
-- Customer support: tickets, complaint categories, events, resolution and escalation records where a trustworthy source exists; otherwise AI-assisted text enrichment and controlled simulation.
-
-NovaMart v1 is the selected synthetic source for sales, inventory, campaigns, support, payments, refunds and customer signals. It covers one fictional store for three months and is always marked SIMULATED.
-
-### 7.2 Acquisition pipeline
-
-```mermaid
-flowchart TD
-    A[Discover public datasets] --> B[Review license, attribution, privacy and schema]
-    B --> C[Download and preserve immutable raw files]
-    C --> D[Register source and ingestion version]
-    D --> E[Stage: profile, clean, normalize, deduplicate]
-    E --> F[Map source fields to canonical model]
-    F --> G{Reliable entity relationship?}
-    G -- Yes --> H[Map with documented key / matching evidence]
-    G -- No --> I[Keep separate or create labelled synthetic bridge]
-    H --> J[AI-assisted unstructured enrichment]
-    I --> J
-    J --> K[Deterministic synthetic structured data]
-    K --> L[Data-quality and business-rule validation]
-    L --> M{Validation passes?}
-    M -- No --> N[Quarantine / report / correct mapping]
-    N --> E
-    M -- Yes --> O[Versioned curated canonical dataset]
-    O --> P[PostgreSQL ingestion]
-```
-
-Stages and controls:
-
-1. **Discovery and selection:** identify candidate datasets for each domain; inspect sample rows, schema, date coverage, geographic context, data dictionary, update cadence and source credibility.
-2. **License and privacy review:** record source URL, publisher, license, attribution requirement, retrieval date and usage restrictions. Reject datasets whose rights are unclear or whose personal data is unnecessary or inappropriate.
-3. **Raw layer:** preserve source files unchanged. Store source manifest, checksum, file name, version/retrieval timestamp and license metadata. Raw files are not directly edited by transformations.
-4. **Staging:** profile row counts, nulls, duplicates, data types, date ranges, units, currencies, category values and key uniqueness. Normalize into typed staging records while retaining source IDs.
-5. **Canonical mapping:** map compatible source fields to domain entities. Preserve source-specific identifiers in source-key/mapping tables. Do not join records solely because names or IDs look similar.
-6. **AI-assisted enrichment:** Groq may draft realistic unstructured text such as support-ticket descriptions, complaint narratives and incident summaries. Generated text is labelled synthetic and linked to the generation prompt/template version and scenario. Human review is required for curated scenario narratives where factual correctness matters.
-7. **Deterministic synthetic generation:** Python generates structured operational facts such as inventory balances/movements, campaign metrics, dates, prices and event relationships using explicit rules and deterministic seeds. LLMs do not invent authoritative numeric metrics or business calculations.
-8. **Validation:** verify referential integrity, uniqueness, date ordering, non-negative quantities, currency consistency, stock arithmetic, metric formulas, allowed state transitions, scenario consistency and provenance completeness. Invalid records are quarantined and reported.
-9. **Curated layer:** publish a versioned canonical dataset only after validation. Record source dataset versions, mapping version, generator version, seed/scenario and validation report.
-10. **Database load:** load idempotently into PostgreSQL using ingestion batch IDs and stable source keys. Re-running a batch must not create duplicate business records.
-
-### 7.3 Canonical mapping and relationship safety
-
-Each canonical entity has an application UUID. A source mapping records `(source_dataset, source_entity_type, source_record_id) -> canonical_entity_id` when a defensible relationship exists. Matching may use a source primary key, documented foreign key, reliable composite key or reviewed deterministic mapping. Fuzzy name similarity alone is not sufficient for a consequential join.
-
-When no reliable link exists, records remain separate. If a demonstration requires a relationship, create a clearly marked synthetic bridge with its own generation metadata and scenario identifier. Never modify source identifiers to force a join.
-
-### 7.4 Provenance and versioning
-
-Every imported, generated or derived record must carry sufficient lineage, either directly or through a shared provenance reference:
-
-- `record_origin`: `HISTORICAL` or `SIMULATED`.
-- `source_dataset_id` and `source_record_id` when applicable.
-- `ingestion_batch_id` and source dataset version/checksum.
-- `mapping_version` and transformation version.
-- `scenario_id`, `simulation_run_id`, random seed and generator version for synthetic records.
-- `created_at`/`observed_at` and source time semantics.
-
-`COMBINED` is an **investigation mode**, not a record origin. It describes a report composed from evidence of different origins. Each finding/metric retains its own provenance.
-
-### 7.5 Data modes and geographic/currency boundaries
-
-| Mode | Meaning | Default use |
-|---|---|---|
-| `HISTORICAL` | Actual available public-source records only | Questions about the source's real historical period |
-| `SIMULATED` | Controlled synthetic records for the fictional Indian business | Default for recent/current operational questions and action demonstrations |
-| `COMBINED` | A report may compare compatible evidence from historical and simulated origins while labelling every source | Explicit cross-context analysis only when semantically valid |
-
-NovaMart represents one fictional Indian store, uses INR and `Asia/Kolkata`, and covers 2026-09-02 through 2026-11-30. It is synthetic prototype data, not real business history. The current source cannot support multi-year or regional comparisons.
-
-Historical mode can answer only within the actual source date range. A historical dataset ending years earlier cannot answer what happened yesterday in the current date. If the requested date is outside coverage, the system must explain the limitation or offer simulated mode.
-
-### 7.6 Minimal product-view evidence and channel reporting
-
-To support the stated question about products viewed but not purchased during stock-outs, the canonical model includes a minimal `product_view_events` record with product reference, event timestamp, source/origin and simulation-run reference when simulated. The Inventory and Sales tools compare view timestamps with stock availability for the same product and period. This supports an observed overlap, not proof that stock-out caused a lost purchase. If reliable view or stock history is unavailable, the report states that the question cannot be established from available data.
-
-Campaign performance includes a channel identifier/name when present in the selected source or generated simulation. The Marketing Agent compares campaign metrics by channel only when the underlying data supports it; otherwise it reports channel analysis as unavailable. No separate marketing attribution platform is required.
-
-### 7.6 Simulation isolation
-
-A simulation run has a unique ID, scenario version, deterministic seed, baseline and generated-event set. Simulated action effects are scoped to that run. Run A cannot silently mutate Run B or historical source records. Re-running the same scenario/version/seed against the same baseline should reproduce the same generated data. Each run can be reset or discarded according to its lifecycle; historical source data is immutable.
-
-## 8. Business time, currencies and metric governance
-
-- Store instants as timezone-aware UTC timestamps.
-- Interpret user phrases such as “yesterday” using `Asia/Kolkata`, then convert inclusive/exclusive boundaries to UTC for queries.
-- Preserve original source timestamp semantics; do not blindly reinterpret source timestamps as India time.
-- Synthetic event generation uses the `Asia/Kolkata` business clock and persists UTC instants.
-- Display timezone and reporting period in reports.
-- Use `NUMERIC`/decimal arithmetic for monetary values; never binary floating point for currency.
-- Every monetary metric carries currency code. Do not mix currencies without explicit conversion metadata.
-- Metric definitions are centralized and versioned. Initial definitions: GMV is eligible order-item value excluding freight; order count is distinct eligible orders; AOV is GMV divided by eligible order count; cancellation rate is cancelled orders divided by total orders in the defined order cohort. Exact eligibility filters and dashboard formulas are detailed in LLD and must be verified against source fields.
-- Inventory availability and campaign performance are computed from available validated fields; absent fields are reported unavailable, not inferred.
-- For “sales dropped” investigations, default comparisons are the immediately preceding business day and the equivalent weekday in the prior week. The report states comparison windows and data coverage.
-
-## 9. Investigation and reporting behavior
-
-Mandatory scenarios:
-
-1. **Business diagnosis:** “Why did sales drop yesterday?” Sales, Inventory, Marketing and Support investigate in parallel where relevant. The report contains period, data mode, revenue/order comparisons, domain findings, evidence, confidence/limitations, root-cause assessment and recommendations.
-2. **Corrective action:** “Fix the problem.” The system converts an approved recommendation into a typed proposal, waits for a separate human approval, and executes only a registered simulated adapter.
-3. **Historical learning:** “What did we do last time this happened?” Memory retrieves similar incidents from Qdrant, then PostgreSQL supplies full incident, action and measured-outcome details.
-
-The executive report includes business health, sales/revenue and order trends, product/region performance where available, inventory risks, campaign/channel performance where available, customer-support signals, contributing factors, recommendations and evidence limitations. The report separates:
-
-- **Observed fact:** directly supported by source/tool evidence.
-- **Possible contributing factor:** plausible relationship requiring further evidence.
-- **Supported root cause:** evidence meets the documented investigation standard; correlation alone is insufficient.
-- **Unknown/insufficient evidence:** source coverage or quality does not support a conclusion.
-
-Each material finding contains source references, origin, time period, currency/unit where relevant, calculation/query provenance, limitations and confidence semantics. Recommendations are not action executions.
-
-## 10. Agent architecture
-
-| Agent | Responsibility | Cannot do |
-|---|---|---|
-| Supervisor | Intent, plan, routing, aggregation and final report coordination | Bypass tools or authorize actions |
-| Sales | Revenue, order volume, AOV, product/region trends | Invent missing data or define alternate KPI formulas |
-| Inventory | Stock levels, stock movements, stock-outs, reorder analysis | Change stock directly |
-| Marketing | Campaign spend and performance analysis | Pause or alter campaigns directly |
-| Support | Tickets, complaints, refunds/returns signals, reviews and escalation patterns | Create live customer actions |
-| Memory | Retrieve similar incidents and measured outcomes | Treat semantic similarity as proof |
-| Reflection | Evidence coverage, contradictions, unsupported claims and retry decision | Override hard retry limits or authorization |
-
-Root Cause Analysis and Action Planning are graph nodes, not additional autonomous agents. Root Cause Analysis correlates validated domain findings and labels facts, possible contributors, supported causes and unknowns. Action Planning converts supported findings into recommendations with rationale, expected impact and risks; it cannot approve or execute them.
-
-Agents communicate through typed shared LangGraph state and structured Pydantic outputs. Independent specialists may run in parallel. Explicit reducers merge findings without lost updates. The graph permits an initial pass plus at most two additional investigation cycles. If evidence remains insufficient, it reports the gaps.
-
-## 11. Memory architecture
-
-- **Conversation history:** application-owned PostgreSQL `conversations` and `messages` tables.
-- **Short-term graph state:** supported LangGraph PostgreSQL checkpoint integration, isolated from application-owned table namespace.
-- **Structured long-term memory:** PostgreSQL incident, finding, action and outcome records.
-- **Semantic memory:** Qdrant vectors for incident summaries/root-cause descriptions/lessons; Sentence Transformers generates vectors.
-
-Initial embedding baseline: `sentence-transformers/all-MiniLM-L6-v2`, 384 dimensions, cosine similarity. Verify installed library/model compatibility and actual output dimension before creating the collection. Store model/version metadata. Qdrant is a retrieval index, not authoritative storage; retrieve full records from PostgreSQL after vector search. A Qdrant outage must not lose structured incident data.
-
-Only measured outcomes become outcome-based learning. Expected benefits and unexecuted recommendations are not outcomes.
-
-## 12. Temporal architecture
-
-Three durable workflows:
-
-- `BusinessInvestigationWorkflow`: validate request, run LangGraph through activities, persist findings/report and terminal status.
-- `ActionApprovalWorkflow`: wait durably for approval/rejection, enforce expiry and version integrity, execute registered simulated adapter idempotently, persist result/audit.
-- `IncidentLearningWorkflow`: prepare incident learning after actual outcomes exist, create embedding and upsert Qdrant metadata.
-
-Workflow definitions remain deterministic. Database, Groq, Qdrant and other external operations run in Activities. Use bounded retries, explicit timeouts, non-retryable classifications for invalid input/authorization, and idempotency for side effects. Temporal's persistence is owned by Temporal and logically separated from application-owned tables, even if local deployment shares a PostgreSQL server.
-
-A small transactional outbox ensures an application database commit that requires workflow notification is not lost if the API process crashes before notifying Temporal. Outbox delivery is at-least-once; consumers/workflow starts must be idempotent.
-
-## 13. Corrective actions and human approval
-
-Only these five action types are enabled initially:
-
-| Action type | Simulated effect |
+| Component | Responsibility |
 |---|---|
-| `RESTOCK_PRODUCT` | Increase stock in the selected simulation run |
-| `PAUSE_CAMPAIGN` | Pause a campaign in the selected simulation run |
-| `UPDATE_REORDER_LEVEL` | Change a simulated product reorder threshold |
-| `CREATE_SUPPORT_TICKET` | Create a new simulated support ticket |
-| `APPLY_SIMULATED_DISCOUNT` | Apply a discount to eligible simulated products |
+| React/Vite frontend | Login and role-aware pages; submit conversations; poll investigation status/report; display evidence; create incident notes, measure outcomes, and review action proposals. |
+| FastAPI | Validate requests; authenticate and authorize; persist conversations, investigations, reports, approvals, memory records, and audit events; expose dashboards and simulation APIs. |
+| PostgreSQL | Source of truth for users, conversations, workflows, business-source tables, simulation records, incident learning, proposals, approvals, execution, audit, and outbox. |
+| Outbox dispatcher | Claim pending events with a lease and start Temporal workflows with deterministic IDs; retry or dead-letter after bounded attempts. |
+| Temporal | Durable process coordination, retries, status waits, 24-hour action approval wait, expiration, and execution activity dispatch. |
+| LangGraph | Plan domains, run typed specialist tools, reflect on evidence, request at most two additional cycles, assess causes only for cross-domain root-cause intent, prepare recommendations, and build a report. |
+| Domain tools | Deterministic, scoped queries; NovaMart tools query normalized `novamart_*` tables. Existing generic tools query canonical commerce/simulation records. |
+| Qdrant | Similar-incident candidate index only. Retrieval hydrates authoritative details and outcomes from PostgreSQL and applies owner/origin/run filters. |
+| Groq / LangSmith | Optional model-assisted domain classification/reflection and optional trace export. Neither is required as a source of business facts. |
 
-No live external adapters are enabled. Refunds and returns may appear as source business signals but are not corrective actions in this registry.
-
-Safety controls: proposer cannot approve own proposal; eligible approver must be a different ADMIN or OPS_MANAGER; proposal must be pending and unexpired; approval binds to exact proposal version and canonical payload hash; payload edits create a new version and invalidate prior approval; executor rechecks authorization, target run and data origin; idempotency key prevents duplicate effects; every transition is audited. Rejection, expiry, cancellation or failed validation must never execute.
-
-## 14. Security, privacy and audit
-
-- JWT access tokens: 15-minute lifetime.
-- Refresh tokens: 7-day lifetime, rotation and revocation; store token hashes/session identifiers, not raw refresh tokens.
-- bcrypt password hashing; inactive users cannot authenticate.
-- Keep access tokens in frontend memory; use Secure, HttpOnly, SameSite refresh cookie with CSRF protection appropriate to deployment.
-- Secrets only in environment/secret configuration; `.env.example` contains placeholders only.
-- HTTPS in deployed environments; strict CORS, request size/time limits and secure headers.
-- Validate and authorize every API and tool operation server-side.
-- Private conversations are owner-scoped; business workspace data is role-scoped.
-- Minimize and redact personal data in logs/traces/evaluation datasets.
-- Append-only application audit events for user management, approvals, execution, simulation changes and security-sensitive operations. Include actor, action, resource, timestamp, request/correlation ID and safe before/after metadata. Never log passwords, tokens, API keys or unnecessary customer details.
-
-## 15. Observability, evaluation and testing
-
-### 15.1 LangSmith
-
-Trace graph execution, Supervisor decisions, agent invocations, LLM calls, tool names and safe arguments, graph transitions, reflection iterations, latency and failures. Correlate with conversation, investigation, Temporal workflow and request IDs. Redact secrets and sensitive personal data. LangSmith is not the audit system of record.
-
-### 15.2 DeepEval
-
-Start with 30–50 versioned evaluation scenarios across historical, simulated, combined, cross-domain, missing-data, contradictory-evidence and insufficient-evidence cases. Evaluate answer relevancy, faithfulness, contextual relevancy, business correctness, evidence grounding, investigation completeness and root-cause identification. Calibrate thresholds against manually reviewed results; do not rely on a single aggregate score.
-
-### 15.3 pytest
-
-Test deterministic calculations, ingestion repeatability, data provenance, canonical mapping, timezone boundaries, currency handling, RBAC, ownership, tool contracts, LangGraph routing/reducers/reflection limits, Temporal retries/approval expiry, action payload integrity/idempotency, audit behavior and end-to-end scenarios. Mock Groq for deterministic unit/integration tests; keep provider-backed evaluation separate.
-
-## 16. Deployment view
+### Layered architecture
 
 ```mermaid
 flowchart TB
-    B[Browser] --> FE[React frontend]
-    FE --> API[FastAPI container]
-    API --> DB[(PostgreSQL application database)]
-    API --> OB[Outbox dispatcher]
-    API --> TS[Temporal Server]
-    OB --> TS
-    TS <--> W[Temporal worker container]
-    W --> DB
-    W --> Q[(Qdrant)]
-    W --> G[Groq API]
-    W --> ST[Sentence Transformers runtime/model]
-    API --> LS[LangSmith SaaS]
-    W --> LS
-    TDB[(Temporal persistence)] --- TS
+    subgraph L1["Presentation layer"]
+        WEB["React and TypeScript web app"]
+    end
+
+    subgraph L2["API and application layer"]
+        API["FastAPI routes"]
+        AUTH["JWT authentication and role checks"]
+        APP["Conversation and business application services"]
+        API --> AUTH --> APP
+    end
+
+    subgraph L3["Durable orchestration layer"]
+        DISPATCH["Outbox dispatcher"]
+        TEMPORAL["Temporal server"]
+        WORKER["Temporal worker"]
+        GRAPH["LangGraph investigation graph"]
+        ACTION_WORKFLOW["Action approval workflow"]
+        DISPATCH --> TEMPORAL --> WORKER
+        WORKER --> GRAPH
+        WORKER --> ACTION_WORKFLOW
+    end
+
+    subgraph L4["Domain and integration layer"]
+        TOOLS["Sales, inventory, marketing, payments, support, and memory tools"]
+        SIM["Simulation and approved action services"]
+        MEMORY["Incident retrieval service"]
+        EMBED["Sentence Transformers"]
+        GROQ["Optional Groq model"]
+        TRACE["Optional LangSmith tracing"]
+        IMPORT["NovaMart import CLI"]
+    end
+
+    subgraph L5["Persistence layer"]
+        PG[("PostgreSQL")]
+        OUTBOX["Transactional outbox table"]
+        QDRANT[("Qdrant incident index")]
+    end
+
+    SOURCE[("NovaMart source archive")]
+
+    WEB --> API
+    APP --> PG
+    APP --> OUTBOX
+    OUTBOX --> DISPATCH
+    GRAPH --> TOOLS --> PG
+    ACTION_WORKFLOW --> SIM --> PG
+    GRAPH --> MEMORY
+    MEMORY --> PG
+    MEMORY --> EMBED --> QDRANT
+    GRAPH -. optional .-> GROQ
+    GRAPH -. optional .-> TRACE
+    IMPORT --> PG
+    SOURCE --> IMPORT
 ```
 
-Docker Compose provides the local development topology for PostgreSQL, Qdrant, Temporal server and its persistence dependency, FastAPI, Temporal worker and React frontend. Temporal persistence must be isolated from application schemas/tables and managed by Temporal. Production deployment details can evolve without changing domain boundaries.
+The layers are deployment responsibilities, not separate microservices. The API and domain services run in one FastAPI process. The dispatcher, Temporal workflows, and activities run in the Temporal worker process; Temporal Server coordinates durable work. PostgreSQL and Qdrant are separate services.
 
-## 17. Non-functional requirements
+## 5. Data architecture and provenance
 
-| Attribute | Requirement |
+### NovaMart source load
+
+The source catalog identifies `novamart-synthetic-v1`. The importer reads the configured archive under `data/incoming/novamart-v1`, verifies configuration and CSV checksums, declared row counts, the 22-table manifest, foreign keys, and polymorphic inventory movement references. Typed conversion and writes run inside one caller-owned database transaction with dataset-version and ingestion-batch lineage. Stable IDs/checksums make repeat loads idempotent; any import error rolls back the transaction.
+
+The normalized tables are `novamart_stores`, `novamart_categories`, `novamart_customers`, `novamart_experiments`, `novamart_experiment_variants`, `novamart_suppliers`, `novamart_warehouses`, `novamart_campaigns`, `novamart_campaign_metrics`, `novamart_products`, `novamart_promotions`, `novamart_orders`, `novamart_order_items`, `novamart_payments`, `novamart_refunds`, `novamart_inventory`, `novamart_inventory_movements`, `novamart_purchase_orders`, `novamart_purchase_order_items`, `novamart_reviews`, `novamart_support_tickets`, and `novamart_ticket_messages`.
+
+Generic provenance/canonical tables also remain: `dataset_sources`, `dataset_versions`, `ingestion_batches`, `source_entity_maps`, `customers`, `sellers`, `products`, `commerce_orders`, `order_items`, `commerce_payments`, and `commerce_reviews`. The current NovaMart importer writes the normalized NovaMart tables. `/dashboard/overview` and generic analytics use canonical commerce tables; `/dashboard/novamart` and the NovaMart specialist tools use normalized tables.
+
+### Data modes
+
+| Mode | Query behavior |
 |---|---|
-| Correctness | Business KPIs calculated deterministically from validated records |
-| Grounding | Every material finding traceable to evidence and provenance |
-| Safety | No action without distinct human approval and server-side validation |
-| Durability | Temporal resumes long-running work and approval waits after worker restarts |
-| Reproducibility | Versioned datasets, transformations, scenarios and seeds |
-| Security | Static RBAC, owner-scoped conversations, secure tokens and audit |
-| Maintainability | Modular monolith, typed contracts, migrations and small modules |
-| Testability | pytest for deterministic behavior; DeepEval for LLM quality |
-| Observability | Correlated traces and safe operational logs |
-| Explainability | Report source, period, assumptions, limitations and uncertainty |
-| Performance | Bound queries, pagination, tool timeouts and agent investigation cycles |
-| Resilience | Bounded retries; graceful handling of provider/vector-store failures |
+| `HISTORICAL` | Query available stored source rows. Current NovaMart specialist queries use the synthetic archive, whose findings are labelled `HISTORICAL`; interpret that label using the source disclaimer above. |
+| `SIMULATED` | Query events for the selected completed simulation run. No other run or historical source is included. |
+| `COMBINED` | Query source and selected-run evidence separately where the domain supports both. Reports retain evidence origin and do not merge unlike measures. |
 
-## 18. Failure handling and degraded behavior
+`record_origin` describes evidence lineage; `data_mode` describes an investigation request. `COMBINED` is never a record origin. Each metric/evidence record carries its source or simulation-run context, date window, units/currency, and limitations where available.
 
-- If Groq is unavailable, fail or retry according to bounded provider policy; never fabricate a completed report.
-- If Qdrant is unavailable, continue investigations that do not require semantic memory and mark memory retrieval unavailable; PostgreSQL incident records remain intact.
-- If a source dataset is missing or fails validation, quarantine that ingestion batch and do not publish it as curated.
-- If business data coverage is missing, return a limitation instead of inventing values.
-- If Temporal is unavailable, do not claim a durable workflow started; persist request state safely and return a retryable service error.
-- If an outbox notification is delayed, dispatcher retries; deduplicate workflow starts.
-- If an action adapter times out, query/reconcile by idempotency key before retrying. Never blindly repeat an uncertain side effect.
-- If LangSmith is unavailable, core application behavior may continue if tracing is configured as non-blocking; local structured logs and application audit remain.
-- If reflection reaches its retry limit, produce a qualified report with missing evidence.
+## 6. Implemented end-to-end flows
 
-## 19. Risks and mitigations
+### 6.1 Conversation investigation
 
-| Risk | Mitigation |
-|---|---|
-| Public datasets have incompatible schemas or licenses | Source registry, license review, staging, explicit mapping and quarantine |
-| False cross-dataset joins | Stable source keys, mapping evidence and synthetic bridge labels |
-| Synthetic facts mistaken for historical facts | Record-level origin, report labels and mode filters |
-| Synthetic data misrepresentation | Label NovaMart as synthetic SIMULATED data and state its date/store coverage |
-| LLM hallucination | Narrow tools, typed outputs, evidence requirements, reflection and evaluations |
-| Agent parallel state collisions | Explicit reducers and isolated output keys |
-| Duplicate or stale actions | Proposal version/hash, idempotency key, revalidation and audit |
-| Temporal/application state divergence | Transactional outbox and database as approval source of truth |
-| Vector-store outage | PostgreSQL remains source of truth; memory retrieval degrades gracefully |
-| Overengineering | Modular monolith, five simulated actions, polling and no unnecessary infrastructure |
+```mermaid
+sequenceDiagram
+    actor User
+    participant Web as React Assistant
+    participant API as FastAPI
+    participant PG as PostgreSQL
+    participant D as Outbox dispatcher
+    participant T as Temporal
+    participant G as LangGraph
+    participant Tool as Domain tools
 
-## 20. Delivery phases and design gate
+    User->>Web: Ask question + mode, period, optional run
+    Web->>API: POST /conversations/{id}/messages
+    API->>PG: Save user message + investigation + outbox atomically
+    API-->>Web: Message and investigation ID
+    D->>PG: Lease pending INVESTIGATION_START
+    D->>T: Start BusinessInvestigationWorkflow
+    T->>PG: Validate request and requester/run access
+    T->>G: Run graph activity
+    G->>G: Apply rule plan and optional Groq classification
+    par Selected specialists
+        G->>Tool: Sales / Inventory / Marketing / Payments / Support
+        Tool->>PG: Scoped deterministic queries
+        PG-->>Tool: Rows and provenance
+    and Memory specialist when selected
+        G->>Tool: Retrieve similar incidents
+        Tool->>PG: Hydrate incident and outcome facts
+    end
+    G->>G: Reflect, run bounded follow-up, assess root cause, prepare recommendations
+    G-->>T: Typed evidence-backed report
+    T->>PG: Persist agent activity and report, then mark complete
+    Web->>API: Poll GET /investigations/{id}
+    Web->>API: GET /investigations/{id}/report
+    API-->>Web: Status and report
+```
 
-The LLD contains the detailed task-by-task roadmap. At a high level:
+Assistant investigations are durable. `POST /api/v1/investigations/analyze` also exists for synchronous, non-persisted analysis. It does not create a durable report/outbox workflow.
 
-1. Design review and explicit approval.
-2. Repository, tooling, Docker Compose and backend/frontend foundations.
-3. PostgreSQL schema, authentication, static roles and audit.
-4. Dataset discovery, license review, multi-source ingestion and canonical mapping.
-5. Deterministic analytics and isolated synthetic simulation.
-6. React dashboard and data-mode display.
-7. LangGraph tools, Supervisor, specialists, parallel execution and reflection.
-8. Sentence Transformers, Qdrant and incident memory.
-9. Temporal durable investigations and transactional outbox.
-10. Action proposals, four-eyes approvals and simulated execution.
-11. LangSmith, DeepEval, pytest and end-to-end hardening.
+### 6.2 Simulation and action approval
 
-**Design approval gate:** These documents are a design baseline for review. No application implementation code should be generated until the user explicitly approves both HLD and LLD. Dataset-specific schema mapping and provider/package compatibility are verified before the relevant implementation phase; they are not permission to invent data or APIs.
+```mermaid
+sequenceDiagram
+    actor Proposer
+    actor Reviewer
+    participant UI as Web app
+    participant API as FastAPI
+    participant PG as PostgreSQL
+    participant T as Temporal
+    participant Sim as Simulation action service
 
----
+    Proposer->>UI: Create scenario and run
+    UI->>API: POST /simulations/scenarios, POST /simulations/runs
+    API->>PG: Validate source-linked product/campaign and persist run/events
+    Proposer->>UI: Draft action with simulation_run_id
+    UI->>API: POST /action-proposals
+    API->>PG: Save DRAFT, payload hash, audit event
+    Proposer->>API: POST /{proposal_id}/submit
+    API->>PG: PENDING_APPROVAL + outbox event
+    T->>PG: Load proposal/version
+    Reviewer->>API: POST /{proposal_id}/approve or /reject
+    API->>PG: Enforce reviewer and payload version, then save decision, outbox, and audit
+    T->>Sim: Execute only approved, unexpired action
+    Sim->>PG: Append simulation event and action result for selected run
+    API-->>UI: Show proposal and execution status
+```
 
-## 21. Traceability to the LLD
+All five registered actions are simulation-only: `RESTOCK_PRODUCT`, `PAUSE_CAMPAIGN`, `UPDATE_REORDER_LEVEL`, `CREATE_SUPPORT_TICKET`, and `APPLY_SIMULATED_DISCOUNT`. A proposal is scoped to a run, has a validated typed payload and hash/version, expires after the approval window, cannot be approved by its proposer, and is revalidated at execution. No provider/live-system adapter is present.
 
-| HLD area | Detailed LLD section |
-|---|---|
-| Architecture and modules | Sections 2–5 |
-| Frontend and role behavior | Sections 4–5, 14 |
-| Data acquisition and provenance | Sections 6–8 |
-| Database model and ER diagram | Section 6 |
-| LangGraph and agent contracts | Sections 9–10 |
-| Report and evidence contract | Section 11 |
-| Temporal workflows and outbox | Section 12 |
-| Action registry and approval safety | Section 13 |
-| APIs and authorization | Sections 14–15 |
-| Memory and Qdrant | Section 16 |
-| Observability and testing | Sections 17–18 |
-| Roadmap and acceptance criteria | Section 20 |
+### 6.3 Incident memory
 
+An Admin/Ops Manager saves a completed investigation through `POST /api/v1/incidents/learn`. The UI records the question/report summary plus an operator-entered action/follow-up note; new records start with outcome `NOT_MEASURED`. The API stores Incident, outcome, and a versioned learning document in PostgreSQL, then attempts Qdrant indexing. An indexing failure does not erase the PostgreSQL record. An operator can append a measured outcome through `POST /api/v1/incidents/{id}/outcomes`; the request requires a nonempty measured value, one or more evidence IDs, and timezone-aware `measured_at`. The updated learning version is indexed. Memory searches Qdrant for candidates and hydrates incident facts/outcomes from PostgreSQL. Similarity is relevance, not proof of a repeated cause.
 
-## Scope guardrail for version 3.0
+## 7. Agent and report policy
 
-This revision adds only the approved corrections needed by the original project brief: explicit regional and channel analysis contracts, minimal product-view/stock-availability evidence, Root Cause Analysis and Action Planning graph nodes, and simulated support-ticket creation. It does not add a full customer-funnel platform, A/B testing, supplier/procurement management, advanced forecasting, additional autonomous agents or new infrastructure. Where required source data is unavailable, the system reports the limitation rather than fabricating evidence.
+The graph domains are `GENERAL`, `SALES`, `INVENTORY`, `MARKETING`, `PAYMENTS`, `SUPPORT`, and `MEMORY`. The rule planner is deterministic baseline; when Groq is configured, a structured classifier may assist, while recognized deterministic domain cues remain authoritative. Selected specialist nodes are dispatched in parallel. The Reflection node checks findings, metrics, requested dates, and missing domain coverage. It may route at most two additional specialist cycles. When Groq reflection fails, deterministic reflection runs.
+
+Root Cause Analysis only evaluates candidate causes for a `CROSS_DOMAIN_ROOT_CAUSE` request. Evidence is not promoted from association to cause without direct support. Action Planning provides recommendations only for action-oriented questions and never executes an action. The report stores its schema version, question, mode/run, timezone/window, source coverage, agent activity, findings, metrics, evidence references, root-cause candidates, recommendations, missing information, assumptions, limitations, and generation time.
+
+## 8. Time, money, and metric controls
+
+- Reporting dates use `Asia/Kolkata` for the NovaMart dataset; database instants are timezone-aware. Date intervals are start-inclusive and end-exclusive.
+- The planner resolves relative dates against source/run coverage, requires paired explicit dates, and bounds a request to 366 days.
+- Currency values use fixed-precision `NUMERIC` in source models and `Decimal` in analytics. Current NovaMart currency is INR.
+- Revenue definitions and metric versions are returned with findings/dashboard data. Paid sales, delivered-item sales, refunds, and attributed campaign revenue are separate measures; none is profit.
+- Data absence and source limitations are returned explicitly. Simulation-only orders/payments, lost demand, regional breakdowns, or campaign causal lift are not fabricated.
+
+## 9. Security, privacy, and audit
+
+- Access tokens are short-lived; refresh tokens are rotated and stored as hashes, with an HTTP-only, strict-samesite cookie.
+- Route dependencies and service-level ownership checks enforce role and resource access.
+- Action proposals, decisions, executions, user management, and selected conversation changes create audit records.
+- LangSmith trace metadata contains correlation IDs, mode, model, and workflow identifiers; tracing is disabled unless configured and inputs/outputs are hidden by default.
+- PostgreSQL is the authority for records. Qdrant is filtered by origin, run, and requester (except Admin access); stale or unauthorized point payloads are rechecked against PostgreSQL.
+- Local dataset files are mounted read-only into the API container when the volume is configured. No external business write credentials are part of the initial action path.
+
+## 10. Deployment and operations
+
+Docker Compose runs the seven services listed in Section 4. The API exposes liveness at `/health` and PostgreSQL readiness at `/health/ready`; readiness does not assert Qdrant, Groq, or Temporal availability. The temporal-worker process runs Temporal workflows and the at-least-once outbox dispatcher. The frontend polls investigation status/report endpoints. Alembic migrations and the NovaMart import are explicit operator commands.
+
+Configuration is loaded with Pydantic Settings from environment/`.env`: database, JWT, bootstrap account, optional Groq and LangSmith, Qdrant/embedding settings, and Temporal address/namespace/task queue. Secrets must not be committed. A missing optional Groq key selects rule planning/deterministic reflection; Qdrant/embedding failures limit incident-memory retrieval/indexing but preserve the PostgreSQL record where the memory service has committed it.
+
+## 11. As-built gaps and follow-up boundaries
+
+The current product is a local prototype using a user-provided synthetic archive and deterministic simulations. It does not yet provide live commerce connectors, public-source acquisition automation, multi-tenant isolation, regional evidence, observed product clickstream, verified lost-demand measurement, calibrated anomaly detection, A/B experiment outcomes, causal lift, or production SLA/backups/disaster recovery. Simulated funnel and anomaly results are demonstrative model outputs, not verified store behavior.

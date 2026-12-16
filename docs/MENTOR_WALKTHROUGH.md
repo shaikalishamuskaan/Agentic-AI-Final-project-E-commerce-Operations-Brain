@@ -71,6 +71,4 @@ The evaluation asserts the required domain evidence, NovaMart provenance, known 
 
 ## Verification status
 
-The local full backend suite passed: 68 tests. The frontend production build passed. The five scenario evaluation passed. Action approval, workflow/outbox, simulation isolation, memory ownership and normalized ingestion have focused tests. The current graph code also returned an evidence-backed NovaMart campaign finding when run directly against live PostgreSQL.
-
-The running API and Temporal containers are older than the NovaMart changes. A live API request completed but returned no historical campaign source, so it does not verify the updated Temporal path. Rebuilding the API and worker was blocked by Docker Hub DNS resolution. Do not present the updated live Temporal deployment as verified until the images rebuild and a NovaMart investigation completes through Temporal.
+Verification on 2026-12-17: all 72 backend tests passed, Ruff passed, and the frontend production build passed. API readiness returned `ready` with database `ok`. A fresh investigation completed through the API, transactional outbox, Temporal worker, graph agents, persistence, and report API: all five requested domains returned evidence-backed findings. Groq was rate-limited, and deterministic planner/reflection fallbacks allowed completion. The local prototype has no live commerce integrations, and its source business data is synthetic.

@@ -306,6 +306,8 @@ export interface SimulationRun {
   status: string;
   event_count: number;
   events_by_type: Record<string, number>;
+  coverage_start_date: string | null;
+  coverage_end_date: string | null;
   created_at: string | null;
 }
 

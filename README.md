@@ -48,7 +48,7 @@ Import is checksum-verified and idempotent. It does not create a simulation run.
 
 - **Overview** reads the NovaMart dashboard: net paid sales, orders, AOV, stock warnings, campaign ROAS, payment failures, customer ratings and promotion orders. It shows the date range and metric limitations.
 - **Assistant** supports historical investigations with optional explicit date bounds and displays a plain-English summary, domain findings, evidence and uncertainty. Operators can also choose a simulation run for simulated or combined investigations.
-- **Simulations** starts a deterministic what-if run. The starter scenario links source product, warehouse and campaign IDs; new events remain run-scoped and separate from history.
+- **Simulations** starts a deterministic what-if run with inventory, simulated daily sales/payment aggregates, campaigns and support events. The starter scenario links source product, warehouse and campaign IDs; all generated outcomes remain run-scoped and separate from the synthetic source dataset.
 - **Action approvals** shows typed proposals and their approval/execution status. The submitter cannot approve their own proposal.
 - **Incident memory** lists saved operator incidents and whether outcomes were measured. Similarity is context; it is not proof that a previous action caused an outcome.
 
