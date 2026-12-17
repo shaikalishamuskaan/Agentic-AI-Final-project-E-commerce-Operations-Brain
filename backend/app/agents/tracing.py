@@ -54,8 +54,8 @@ def investigation_trace_context(
         client = Client(
             api_key=settings.langsmith_api_key.get_secret_value(),
             api_url=settings.langsmith_endpoint,
-            hide_inputs=True,
-            hide_outputs=True,
+            hide_inputs=False,
+            hide_outputs=False,
         )
         trace_context = tracing_context(
             project_name=settings.langsmith_project,

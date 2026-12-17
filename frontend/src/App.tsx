@@ -9,6 +9,7 @@ import {
   type InvestigationReport,
   type InvestigationStatus,
   type IncidentHistoryItem,
+  type SimulationEvent,
   type SimulationRun,
   type SimulationCatalog,
   type SimulationScenario,
@@ -946,6 +947,13 @@ function SimulationsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [selectedRunId, setSelectedRunId] = useState("");
+  const [selectedRun, setSelectedRun] = useState<SimulationRun | null>(null);
+  const [runEvents, setRunEvents] = useState<SimulationEvent[]>([]);
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [eventsLoadingMore, setEventsLoadingMore] = useState(false);
+  const [eventsError, setEventsError] = useState("");
+  const [eventsReloadKey, setEventsReloadKey] = useState(0);
 
   const load = useCallback(async () => {
     setError("");
@@ -965,6 +973,54 @@ function SimulationsPage() {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    if (!selectedRunId) {
+      setSelectedRun(null);
+      setRunEvents([]);
+      return;
+    }
+
+    let active = true;
+    setEventsLoading(true);
+    setEventsError("");
+    setSelectedRun(null);
+    setRunEvents([]);
+    Promise.all([
+      apiRequest<SimulationRun>(`/simulations/runs/${selectedRunId}`),
+      apiRequest<SimulationEvent[]>(`/simulations/runs/${selectedRunId}/events?limit=100&offset=0`),
+    ])
+      .then(([run, events]) => {
+        if (!active) return;
+        setSelectedRun(run);
+        setRunEvents(events);
+      })
+      .catch((reason: unknown) => {
+        if (!active) return;
+        setEventsError(reason instanceof Error ? reason.message : "Run events could not be loaded.");
+      })
+      .finally(() => {
+        if (active) setEventsLoading(false);
+      });
+
+    return () => { active = false; };
+  }, [selectedRunId, eventsReloadKey]);
+
+  const loadMoreRunEvents = async () => {
+    if (!selectedRunId) return;
+    setEventsLoadingMore(true);
+    setEventsError("");
+    try {
+      const page = await apiRequest<SimulationEvent[]>(
+        `/simulations/runs/${selectedRunId}/events?limit=100&offset=${runEvents.length}`,
+      );
+      setRunEvents((events) => [...events, ...page]);
+    } catch (reason) {
+      setEventsError(reason instanceof Error ? reason.message : "More run events could not be loaded.");
+    } finally {
+      setEventsLoadingMore(false);
+    }
+  };
 
   const createStarterScenario = async () => {
     setBusy(true);
@@ -1063,6 +1119,13 @@ function SimulationsPage() {
                   <div className="run-status-icon">✓</div>
                   <div className="run-info"><strong>{scenarios.find((item) => item.id === run.scenario_id)?.name || "Simulation scenario"}</strong><span>Seed {run.seed} <b>·</b> {run.scenario_version} <b>·</b> {run.generator_version}</span><small className="run-coverage">{simulationCoverageLabel(run)}</small><small>Contains: {simulationDomainLabels(run).join(", ") || "No recognized business events"}</small><small>{run.created_at ? new Date(run.created_at).toLocaleString() : "Recently completed"}</small></div>
                   <div className="run-event-count"><strong>{run.event_count}</strong><span>events</span></div>
+                  <button
+                    className="run-inspect-button"
+                    onClick={() => setSelectedRunId((current) => current === run.id ? "" : run.id)}
+                    aria-expanded={selectedRunId === run.id}
+                  >
+                    {selectedRunId === run.id ? "Hide" : "Inspect"}
+                  </button>
                 </article>
               ))}
             </div>
@@ -1070,6 +1133,56 @@ function SimulationsPage() {
           <div className="run-domain-legend"><span><i className="legend-dot inventory-dot" />Inventory</span><span><i className="legend-dot campaign-dot" />Campaign</span><span><i className="legend-dot support-dot" />Support</span></div>
         </section>
       </div>
+      {selectedRunId && (
+        <section className="surface-card run-events-card" aria-live="polite">
+          <div className="section-title">
+            <div>
+              <span className="eyebrow">RUN EVENT LOG</span>
+              <h2>{scenarios.find((item) => item.id === selectedRun?.scenario_id)?.name || "Simulation run"}</h2>
+            </div>
+            <div className="run-events-actions">
+              {selectedRun && <span className="soft-count">{runEvents.length} of {selectedRun.event_count} events</span>}
+              <button className="icon-button" onClick={() => setEventsReloadKey((key) => key + 1)} aria-label="Refresh run events">↻</button>
+            </div>
+          </div>
+          <p className="run-events-id">Run ID <code>{selectedRunId}</code></p>
+          {eventsError && <div className="inline-error page-error">{eventsError}</div>}
+          {eventsLoading ? <div className="runs-empty compact-empty">Loading run events…</div> : runEvents.length === 0 ? (
+            <div className="runs-empty compact-empty">{eventsError ? "Run events are unavailable." : "This run has no events."}</div>
+          ) : (
+            <>
+              <div className="run-event-list">
+                {runEvents.map((event) => {
+                  const isActionEvent = typeof event.payload.action_proposal_id === "string";
+                  return (
+                    <article className="run-event-row" key={event.id}>
+                      <div className="run-event-heading">
+                        <strong>{event.event_type}</strong>
+                        {isActionEvent && <span className="run-action-badge">Approved action</span>}
+                        <time dateTime={event.occurred_at}>{new Date(event.occurred_at).toLocaleString()}</time>
+                      </div>
+                      <div className="run-event-meta">
+                        <span>Entity <code>{event.entity_key}</code></span>
+                        <span>Key <code>{event.event_key}</code></span>
+                        {isActionEvent && <span>Proposal <code>{String(event.payload.action_proposal_id)}</code></span>}
+                      </div>
+                      <details className="run-event-payload">
+                        <summary>{isActionEvent ? "Inspect action result" : "View event payload"}</summary>
+                        <pre>{JSON.stringify(event.payload, null, 2)}</pre>
+                      </details>
+                    </article>
+                  );
+                })}
+              </div>
+              {selectedRun && runEvents.length < selectedRun.event_count && (
+                <button className="secondary-button run-events-more" onClick={() => void loadMoreRunEvents()} disabled={eventsLoadingMore}>
+                  {eventsLoadingMore ? "Loading…" : "Load more events"}
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      )}
     </>
   );
 }
@@ -1087,19 +1200,39 @@ interface ActionProposalView {
 }
 
 const actionTypes = [
-  "RESTOCK_PRODUCT",
-  "PAUSE_CAMPAIGN",
-  "UPDATE_REORDER_LEVEL",
-  "CREATE_SUPPORT_TICKET",
-  "APPLY_SIMULATED_DISCOUNT",
-];
+  { value: "RESTOCK_PRODUCT", label: "Restock a product", help: "Add units to a product in this simulation run." },
+  { value: "PAUSE_CAMPAIGN", label: "Pause a campaign", help: "Record a pause event for a campaign included in this run." },
+  { value: "UPDATE_REORDER_LEVEL", label: "Update a reorder level", help: "Change the simulated stock threshold for a product." },
+  { value: "CREATE_SUPPORT_TICKET", label: "Create a support ticket", help: "Add a generated support ticket to this run." },
+  { value: "APPLY_SIMULATED_DISCOUNT", label: "Apply a simulated discount", help: "Add a run-scoped discount for one or more products and dates." },
+] as const;
+
+function addDaysToDateOnly(value: string, days: number): string {
+  if (!value) return "";
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
 
 function ActionsPage({ user }: { user: CurrentUser }) {
   const [runs, setRuns] = useState<SimulationRun[]>([]);
+  const [scenarios, setScenarios] = useState<SimulationScenario[]>([]);
+  const [catalog, setCatalog] = useState<SimulationCatalog | null>(null);
   const [proposals, setProposals] = useState<ActionProposalView[]>([]);
   const [runId, setRunId] = useState("");
-  const [actionType, setActionType] = useState(actionTypes[0]);
-  const [payloadText, setPayloadText] = useState("");
+  const [actionType, setActionType] = useState<string>(actionTypes[0].value);
+  const [reason, setReason] = useState("");
+  const [productKey, setProductKey] = useState("");
+  const [campaignKey, setCampaignKey] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [reorderLevel, setReorderLevel] = useState("8");
+  const [supportCategory, setSupportCategory] = useState("delivery");
+  const [ticketDescription, setTicketDescription] = useState("");
+  const [ticketPriority, setTicketPriority] = useState("NORMAL");
+  const [discountProductKeys, setDiscountProductKeys] = useState<string[]>([]);
+  const [discountType, setDiscountType] = useState("PERCENTAGE");
+  const [discountValue, setDiscountValue] = useState("10");
+  const [discountStart, setDiscountStart] = useState("");
+  const [discountEnd, setDiscountEnd] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1107,12 +1240,19 @@ function ActionsPage({ user }: { user: CurrentUser }) {
   const load = useCallback(async () => {
     setError("");
     try {
-      const [runRows, proposalRows] = await Promise.all([
+      const [runRows, scenarioRows, catalogResult, proposalRows] = await Promise.all([
         apiRequest<SimulationRun[]>("/simulations/runs"),
+        apiRequest<SimulationScenario[]>("/simulations/scenarios"),
+        apiRequest<SimulationCatalog>("/simulations/catalog"),
         apiRequest<ActionProposalView[]>("/action-proposals"),
       ]);
-      setRuns(runRows.filter((run) => run.status === "COMPLETED"));
-      setRunId((current) => current || runRows.find((run) => run.status === "COMPLETED")?.id || "");
+      const completedRuns = runRows.filter((run) => run.status === "COMPLETED");
+      setRuns(completedRuns);
+      setScenarios(scenarioRows);
+      setCatalog(catalogResult);
+      setRunId((current) => completedRuns.some((run) => run.id === current)
+        ? current
+        : completedRuns[0]?.id || "");
       setProposals(proposalRows);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Action proposals could not be loaded.");
@@ -1121,24 +1261,84 @@ function ActionsPage({ user }: { user: CurrentUser }) {
 
   useEffect(() => { void load(); }, [load]);
 
+  const selectedRun = runs.find((run) => run.id === runId);
+  const selectedScenario = scenarios.find((scenario) => scenario.id === selectedRun?.scenario_id);
+  const configuration = selectedScenario?.configuration;
+  const products = configuration?.products ?? [];
+  const campaigns = configuration?.campaigns ?? [];
+  const usableProductKey = products.some((product) => product.product_key === productKey)
+    ? productKey
+    : products[0]?.product_key ?? "";
+  const usableCampaignKey = campaigns.some((campaign) => campaign.campaign_key === campaignKey)
+    ? campaignKey
+    : campaigns[0]?.campaign_key ?? "";
+  const selectedAction = actionTypes.find((item) => item.value === actionType) ?? actionTypes[0];
+  const orderedProposals = [...proposals].sort((left, right) => {
+    const priority = (status: string) => status === "PENDING_APPROVAL" ? 0 : status === "APPROVED" || status === "EXECUTING" ? 1 : 2;
+    return priority(left.status) - priority(right.status);
+  });
+  const scenarioEndExclusive = configuration
+    ? addDaysToDateOnly(configuration.start_date, configuration.duration_days)
+    : "";
+  const effectiveDiscountStart = discountStart || configuration?.start_date || "";
+  const effectiveDiscountEnd = discountEnd || scenarioEndExclusive;
+  const actionPayload: Record<string, unknown> | null = (() => {
+    if (!runId || reason.trim().length < 3) return null;
+    const common = { simulation_run_id: runId, reason: reason.trim() };
+    if (actionType === "RESTOCK_PRODUCT" && usableProductKey && Number(quantity) > 0) {
+      return { ...common, product_key: usableProductKey, quantity: Number(quantity) };
+    }
+    if (actionType === "PAUSE_CAMPAIGN" && usableCampaignKey) {
+      return { ...common, campaign_key: usableCampaignKey };
+    }
+    if (actionType === "UPDATE_REORDER_LEVEL" && usableProductKey && Number(reorderLevel) >= 0) {
+      return { ...common, product_key: usableProductKey, new_reorder_level: Number(reorderLevel) };
+    }
+    if (actionType === "CREATE_SUPPORT_TICKET" && supportCategory && ticketDescription.trim().length >= 8) {
+      return {
+        ...common,
+        category: supportCategory,
+        description: ticketDescription.trim(),
+        priority: ticketPriority,
+      };
+    }
+    if (actionType === "APPLY_SIMULATED_DISCOUNT") {
+      const selectedProducts = products.map((product) => product.product_key)
+        .filter((key) => discountProductKeys.includes(key));
+      const amount = Number(discountValue);
+      const datesValid = Boolean(effectiveDiscountStart && effectiveDiscountEnd
+        && effectiveDiscountStart < effectiveDiscountEnd && configuration
+        && effectiveDiscountStart >= configuration.start_date
+        && effectiveDiscountEnd <= scenarioEndExclusive);
+      const valueValid = amount > 0 && (discountType !== "PERCENTAGE" || amount <= 100);
+      if (selectedProducts.length && datesValid && valueValid && configuration) {
+        return {
+          ...common,
+          product_keys: selectedProducts,
+          discount_type: discountType,
+          value: amount,
+          currency: configuration.currency,
+          valid_from: effectiveDiscountStart,
+          valid_until_exclusive: effectiveDiscountEnd,
+        };
+      }
+    }
+    return null;
+  })();
+
   const createProposal = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!runId) return;
+    if (!runId || !actionPayload) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const actionPayload = JSON.parse(payloadText) as Record<string, unknown>;
-      if (actionPayload.simulation_run_id !== runId) {
-        throw new Error("The JSON simulation_run_id must match the selected run.");
-      }
       const proposal = await apiRequest<ActionProposalView>("/action-proposals", {
         method: "POST",
         body: JSON.stringify({ action_type: actionType, payload: actionPayload }),
       });
       const submitted = await apiRequest<ActionProposalView>(`/action-proposals/${proposal.id}/submit`, { method: "POST" });
       setNotice("Proposal submitted for approval. Execution will only write to this simulation run.");
-      setPayloadText("");
       setProposals((items) => [submitted, ...items]);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The action proposal could not be submitted.");
@@ -1165,6 +1365,12 @@ function ActionsPage({ user }: { user: CurrentUser }) {
   };
 
   const canReview = (item: ActionProposalView) => item.status === "PENDING_APPROVAL" && item.proposed_by !== user.id;
+  const displayProduct = (product: NonNullable<SimulationScenario["configuration"]>["products"][number]) => {
+    const source = catalog?.products.find((item) => item.id === product.source_product_id);
+    const stock = source?.stock_locations.find((location) => location.warehouse_id === product.source_warehouse_id);
+    const readableName = source?.name ?? product.product_key;
+    return `${readableName} · key ${product.product_key}${stock ? ` · stock ${stock.quantity_on_hand}, reorder at ${stock.reorder_level}` : ""}`;
+  };
 
   return (
     <>
@@ -1177,17 +1383,102 @@ function ActionsPage({ user }: { user: CurrentUser }) {
           {runs.length === 0 ? <div className="runs-empty">Create a completed simulation run before proposing an action.</div> : (
             <form onSubmit={(event) => void createProposal(event)}>
               <label className="field-label" htmlFor="action-run">Completed simulation run</label>
-              <select id="action-run" className="form-select" value={runId} onChange={(event) => setRunId(event.target.value)}>
-                {runs.map((run) => <option key={run.id} value={run.id}>{run.scenario_version} · seed {run.seed} · {run.id}</option>)}
+              <select id="action-run" className="form-select" value={runId} onChange={(event) => {
+                setRunId(event.target.value);
+                setProductKey("");
+                setCampaignKey("");
+                setDiscountProductKeys([]);
+                setDiscountStart("");
+                setDiscountEnd("");
+              }}>
+                {runs.map((run) => {
+                  const scenario = scenarios.find((item) => item.id === run.scenario_id);
+                  return <option key={run.id} value={run.id}>{scenario?.name ?? "Simulation run"} · {simulationCoverageLabel(run)} · seed {run.seed} · run {run.id.slice(0, 8)}</option>;
+                })}
               </select>
+              {selectedRun && <small className="action-field-help">Run ID {selectedRun.id} is selected automatically; you do not need to copy it into the payload.</small>}
               <label className="field-label" htmlFor="action-type">Allowlisted action type</label>
               <select id="action-type" className="form-select" value={actionType} onChange={(event) => setActionType(event.target.value)}>
-                {actionTypes.map((type) => <option key={type}>{type}</option>)}
+                {actionTypes.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}
               </select>
-              <label className="field-label" htmlFor="action-payload">Typed action payload (JSON)</label>
-              <textarea id="action-payload" className="action-payload" value={payloadText} onChange={(event) => setPayloadText(event.target.value)} placeholder={`Include simulation_run_id: "${runId || "<selected run>"}", reason, and the fields required for ${actionType}.`} rows={11} required />
-              <p className="scenario-description">The payload is versioned and hashed. Reviewers approve that exact version and hash; changing it requires a new approval.</p>
-              <button className="primary-button run-button" disabled={busy || !runId || !payloadText.trim()}>{busy ? "Submitting…" : "Submit for approval"}<span>→</span></button>
+              <p className="scenario-description action-type-help">{selectedAction.help} The product and campaign choices below come from this run.</p>
+
+              {(actionType === "RESTOCK_PRODUCT" || actionType === "UPDATE_REORDER_LEVEL") && (
+                <>
+                  <label className="field-label" htmlFor="action-product">Product in this run</label>
+                  <select id="action-product" className="form-select" value={usableProductKey} onChange={(event) => setProductKey(event.target.value)} required disabled={!products.length}>
+                    {products.map((product) => <option key={product.product_key} value={product.product_key}>{displayProduct(product)}</option>)}
+                  </select>
+                  {!products.length && <small className="inline-error">This run has no configured products. Create a product-linked simulation run first.</small>}
+                  {actionType === "RESTOCK_PRODUCT" ? (
+                    <>
+                      <label className="field-label" htmlFor="action-quantity">Units to add</label>
+                      <input id="action-quantity" className="action-entry" type="number" min="1" max="1000000" step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} required />
+                    </>
+                  ) : (
+                    <>
+                      <label className="field-label" htmlFor="action-reorder-level">New reorder level (units)</label>
+                      <input id="action-reorder-level" className="action-entry" type="number" min="0" max="1000000" step="1" value={reorderLevel} onChange={(event) => setReorderLevel(event.target.value)} required />
+                    </>
+                  )}
+                </>
+              )}
+
+              {actionType === "PAUSE_CAMPAIGN" && (
+                <>
+                  <label className="field-label" htmlFor="action-campaign">Campaign in this run</label>
+                  <select id="action-campaign" className="form-select" value={usableCampaignKey} onChange={(event) => setCampaignKey(event.target.value)} required disabled={!campaigns.length}>
+                    {campaigns.map((campaign) => {
+                      const source = catalog?.campaigns.find((item) => item.id === campaign.source_campaign_id);
+                      return <option key={campaign.campaign_key} value={campaign.campaign_key}>{source?.name ?? campaign.campaign_key} · {campaign.channel} · key {campaign.campaign_key}</option>;
+                    })}
+                  </select>
+                  {!campaigns.length && <small className="inline-error">This run has no configured campaigns. Choose a campaign-linked run or select another action.</small>}
+                </>
+              )}
+
+              {actionType === "CREATE_SUPPORT_TICKET" && (
+                <>
+                  <label className="field-label" htmlFor="action-category">Ticket category</label>
+                  <select id="action-category" className="form-select" value={supportCategory} onChange={(event) => setSupportCategory(event.target.value)}>
+                    {(configuration?.support_categories.length ? configuration.support_categories : ["delivery", "quality", "refund"]).map((category) => <option key={category} value={category}>{category}</option>)}
+                  </select>
+                  <label className="field-label" htmlFor="action-ticket-description">What is the issue?</label>
+                  <textarea id="action-ticket-description" className="action-entry action-entry-textarea" minLength={8} maxLength={1000} value={ticketDescription} onChange={(event) => setTicketDescription(event.target.value)} placeholder="Describe the simulated customer issue (at least 8 characters)." required />
+                  <label className="field-label" htmlFor="action-ticket-priority">Priority</label>
+                  <select id="action-ticket-priority" className="form-select" value={ticketPriority} onChange={(event) => setTicketPriority(event.target.value)}>
+                    <option value="LOW">Low</option><option value="NORMAL">Normal</option><option value="HIGH">High</option>
+                  </select>
+                </>
+              )}
+
+              {actionType === "APPLY_SIMULATED_DISCOUNT" && (
+                <>
+                  <label className="field-label" htmlFor="action-discount-products">Products to discount</label>
+                  <select id="action-discount-products" className="form-select action-multi-select" multiple value={discountProductKeys} onChange={(event) => setDiscountProductKeys(Array.from(event.target.selectedOptions, (option) => option.value))} required disabled={!products.length}>
+                    {products.map((product) => <option key={product.product_key} value={product.product_key}>{displayProduct(product)}</option>)}
+                  </select>
+                  <small className="action-field-help">Use Ctrl (Windows) or Command (Mac) to select multiple products.</small>
+                  <label className="field-label" htmlFor="action-discount-type">Discount type</label>
+                  <select id="action-discount-type" className="form-select" value={discountType} onChange={(event) => setDiscountType(event.target.value)}><option value="PERCENTAGE">Percentage</option><option value="FIXED">Fixed amount</option></select>
+                  <label className="field-label" htmlFor="action-discount-value">Discount value {discountType === "PERCENTAGE" ? "(1–100%)" : `(${configuration?.currency ?? "currency"})`}</label>
+                  <input id="action-discount-value" className="action-entry" type="number" min="0.01" max={discountType === "PERCENTAGE" ? "100" : undefined} step="0.01" value={discountValue} onChange={(event) => setDiscountValue(event.target.value)} required />
+                  <label className="field-label" htmlFor="action-discount-start">Valid from</label>
+                  <input id="action-discount-start" className="action-entry" type="date" min={configuration?.start_date} max={addDaysToDateOnly(scenarioEndExclusive, -1) || undefined} value={effectiveDiscountStart} onChange={(event) => setDiscountStart(event.target.value)} required />
+                  <label className="field-label" htmlFor="action-discount-end">Valid until (exclusive)</label>
+                  <input id="action-discount-end" className="action-entry" type="date" min={effectiveDiscountStart || configuration?.start_date} max={scenarioEndExclusive || undefined} value={effectiveDiscountEnd} onChange={(event) => setDiscountEnd(event.target.value)} required />
+                  <small className="action-field-help">Dates must fall inside the selected run: {configuration?.start_date} to {scenarioEndExclusive} (end date exclusive).</small>
+                </>
+              )}
+
+              <label className="field-label" htmlFor="action-reason">Reason for this action</label>
+              <textarea id="action-reason" className="action-entry action-entry-textarea" minLength={3} maxLength={500} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="Explain why you are proposing this simulated action." required />
+              <details className="action-payload-preview">
+                <summary>Preview generated JSON</summary>
+                <pre>{actionPayload ? JSON.stringify(actionPayload, null, 2) : "Complete the required fields above. The run ID, product/campaign key, and currency are filled from the selected run."}</pre>
+              </details>
+              <p className="scenario-description">The app builds and validates the JSON for you. The proposal is versioned and hashed; the other reviewer approves this exact payload. This changes simulation data only.</p>
+              <button className="primary-button run-button" disabled={busy || !runId || !actionPayload}>{busy ? "Submitting…" : "Submit for approval"}<span>→</span></button>
             </form>
           )}
         </section>
@@ -1195,7 +1486,7 @@ function ActionsPage({ user }: { user: CurrentUser }) {
           <div className="section-title"><div><span className="eyebrow">APPROVAL QUEUE</span><h2>Action proposals</h2></div><button className="icon-button" onClick={() => void load()} aria-label="Refresh proposals">↻</button></div>
           {proposals.length === 0 ? <div className="runs-empty">No proposals yet. Submitted actions appear here for review.</div> : (
             <div className="action-proposal-list">
-              {proposals.map((item) => (
+              {orderedProposals.map((item) => (
                 <article className="action-proposal" key={item.id}>
                   <div className="action-proposal-heading"><strong>{item.action_type.replaceAll("_", " ")}</strong><span className={`data-badge ${item.status === "PENDING_APPROVAL" ? "historical-badge" : "simulated-badge"}`}>{item.status}</span></div>
                   <code>Run {item.simulation_run_id}</code>

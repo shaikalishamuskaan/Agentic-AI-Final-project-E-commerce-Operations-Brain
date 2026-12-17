@@ -619,12 +619,21 @@ def execute_approved_action(
             or executor.role not in {UserRole.ADMIN, UserRole.OPS_MANAGER}
         ):
             raise ActionValidationError("The approving user is not authorized to execute actions.")
+        proposer = session.get(User, proposal.proposed_by)
+        if (
+            proposer is None
+            or not proposer.is_active
+            or proposer.role not in {UserRole.ADMIN, UserRole.OPS_MANAGER}
+        ):
+            raise ActionValidationError(
+                "The proposer is not authorized to act on this simulation run."
+            )
         payload_model = _parse_payload(proposal.action_type, proposal.payload)
         normalized, current_hash = canonical_payload(proposal.action_type, payload_model)
         if current_hash != proposal.payload_hash or normalized != proposal.payload:
             raise ActionValidationError("The proposal payload failed its integrity check.")
         run, configuration = validate_run_target(
-            session, executor, proposal.action_type, payload_model
+            session, proposer, proposal.action_type, payload_model
         )
         if run.id != proposal.simulation_run_id:
             raise ActionValidationError("The simulation run does not match the submitted proposal.")

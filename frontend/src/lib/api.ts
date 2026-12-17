@@ -295,6 +295,24 @@ export interface SimulationScenario {
   name: string;
   description: string;
   scenario_version: string;
+  configuration?: {
+    start_date: string;
+    duration_days: number;
+    currency: string;
+    products: Array<{
+      product_key: string;
+      source_product_id?: string | null;
+      source_warehouse_id?: string | null;
+      opening_stock: number;
+      reorder_level: number;
+    }>;
+    campaigns: Array<{
+      campaign_key: string;
+      source_campaign_id?: string | null;
+      channel: string;
+    }>;
+    support_categories: string[];
+  };
 }
 
 export interface SimulationRun {
@@ -309,6 +327,20 @@ export interface SimulationRun {
   coverage_start_date: string | null;
   coverage_end_date: string | null;
   created_at: string | null;
+}
+
+export interface SimulationEvent {
+  id: string;
+  event_key: string;
+  event_type: string;
+  entity_key: string;
+  occurred_at: string;
+  record_origin: string;
+  scenario_id: string;
+  scenario_version: string;
+  seed: number;
+  generator_version: string;
+  payload: Record<string, unknown>;
 }
 
 export interface SimulationCatalog {
