@@ -298,7 +298,31 @@ def _simulated_commerce_findings(
                 day for day in selected_days if target_day - timedelta(days=7) <= day < target_day
             ]
             baseline_values = [daily_revenue[day] for day in baseline_days]
-            if baseline_values:
+            if "last week" in question and "yesterday" in question:
+                prior_week_day = target_day - timedelta(days=7)
+                if prior_week_day in daily_revenue:
+                    prior_revenue = daily_revenue[prior_week_day]
+                    target_revenue = daily_revenue.get(target_day, Decimal("0"))
+                    if prior_revenue:
+                        change = (target_revenue - prior_revenue) * Decimal("100") / prior_revenue
+                        statement += (
+                            f" Direct comparison: {target_day} revenue was {currency} "
+                            f"{target_revenue}, versus {currency} {prior_revenue} on the "
+                            f"matching weekday {prior_week_day} ({change:+.2f}%)."
+                        )
+                    else:
+                        statement += (
+                            f" {prior_week_day} had zero recorded revenue, so a percentage "
+                            f"change to {target_day} is undefined; {target_day} recorded "
+                            f"{currency} {target_revenue}."
+                        )
+                else:
+                    statement += (
+                        f" A same-weekday comparison is unavailable: this run has no sales "
+                        f"record for {prior_week_day}. No last-week result is inferred from "
+                        "other dates."
+                    )
+            elif baseline_values:
                 baseline_average = sum(baseline_values, Decimal("0")) / Decimal(
                     len(baseline_values)
                 )
@@ -309,6 +333,16 @@ def _simulated_commerce_findings(
                     else None
                 )
                 if change is not None:
+                    if "drop" in question or "declin" in question or "low" in question:
+                        direction = "did not drop; it increased" if change > 0 else (
+                            "declined" if change < 0 else "was unchanged"
+                        )
+                        statement = (
+                            f"The selected data shows sales {direction} on {target_day}: "
+                            f"{currency} {target_revenue}, {change:+.2f}% versus the average "
+                            f"of {len(baseline_values)} available preceding day(s). "
+                            + statement
+                        )
                     statement += (
                         f" {target_day} revenue was {change:+.2f}% versus the average of "
                         f"{len(baseline_values)} available preceding day(s)."
@@ -333,6 +367,22 @@ def _simulated_commerce_findings(
                             f" Average paid order value was {currency} {target_aov:.2f} "
                             f"versus {currency} {baseline_aov:.2f} across the baseline."
                         )
+                    if ("recover" in question or "trend" in question) and target_day - timedelta(
+                        days=1
+                    ) in daily_revenue:
+                        previous_day = target_day - timedelta(days=1)
+                        previous_revenue = daily_revenue[previous_day]
+                        if previous_revenue:
+                            daily_change = (
+                                (target_revenue - previous_revenue)
+                                * Decimal("100")
+                                / previous_revenue
+                            )
+                            statement += (
+                                f" Versus the immediately previous day ({previous_day}), "
+                                f"revenue changed by {daily_change:+.2f}% "
+                                f"({currency} {previous_revenue} to {currency} {target_revenue})."
+                            )
                     if any(term in question for term in ("product", "products", "contributed")):
                         product_drops: list[tuple[str, Decimal]] = []
                         for product_key, product_revenue in by_product.items():

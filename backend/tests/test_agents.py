@@ -1,5 +1,5 @@
 import asyncio
-from datetime import date
+from datetime import UTC, date
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -69,6 +69,25 @@ def test_supervisor_routes_required_business_scenarios(
         assert set(plan.selected_domains) == expected_domains
     finally:
         session.close()
+
+
+def test_yesterday_last_week_resolves_to_matching_weekday_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import datetime
+
+    from app.agents import planner
+
+    class FrozenDateTime:
+        @staticmethod
+        def now(_timezone):
+            return datetime(2026, 12, 17, tzinfo=UTC)
+
+    monkeypatch.setattr(planner, "datetime", FrozenDateTime)
+    assert planner._relative_period("Compare yesterday's sales with last week") == (
+        date(2026, 12, 9),
+        date(2026, 12, 17),
+    )
 
 
 def test_explicit_review_question_ignores_unrelated_model_domain_suggestions(

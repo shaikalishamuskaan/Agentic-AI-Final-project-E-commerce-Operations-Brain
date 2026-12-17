@@ -298,6 +298,12 @@ def _relative_period(question: str) -> tuple[date, date] | None:
     monday = today - timedelta(days=today.weekday())
     periods: list[tuple[date, date]] = []
 
+    # For "yesterday vs last week", include only the matching weekday from the
+    # previous week and yesterday. Do not widen this into a two-week range.
+    if re.search(r"\byesterday\b", text) and re.search(r"\blast week\b", text):
+        yesterday = today - timedelta(days=1)
+        return yesterday - timedelta(days=7), today
+
     if re.search(r"\byesterday\b", text):
         yesterday = today - timedelta(days=1)
         periods.append((yesterday, today))
