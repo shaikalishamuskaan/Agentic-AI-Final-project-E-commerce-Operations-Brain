@@ -205,6 +205,7 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .investigation-result { margin-top: 18px; padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: #f7fbfa; }
 .investigation-result > strong { color: var(--teal-800); }
 .incident-memory-save { display: grid; gap: 7px; margin-top: 12px; padding: 10px; border: 1px solid #e2eceb; border-radius: 7px; background: #fbfdfd; }
+.incident-save-status { display: grid; justify-items: start; gap: 6px; }
 .incident-memory-save .field-label { margin: 0; }
 .incident-memory-save textarea { width: 100%; min-height: 66px; resize: vertical; padding: 8px; border: 1px solid #dfe7eb; border-radius: 6px; color: #435a6d; font-size: 11px; line-height: 1.5; }
 .incident-memory-save .secondary-button { justify-self: start; }
@@ -315,6 +316,7 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .run-info span { margin-top: 4px; color: #82919d; font-size: 8px; }
 .run-info span b { padding: 0 3px; color: #c1cad0; }
 .run-info small { margin-top: 4px; color: #a0abb4; font-size: 8px; }
+.run-info .run-id { color: #82919d; overflow-wrap: anywhere; }
 .run-info .run-coverage { color: #167d72; font-weight: 700; }
 .run-event-count { min-width: 42px; text-align: right; }
 .run-event-count strong, .run-event-count span { display: block; }
@@ -360,6 +362,8 @@ button:disabled { cursor: not-allowed; opacity: .62; }
 .action-proposal > code { display: block; margin-top: 8px; overflow-wrap: anywhere; color: #8997a2; font-size: 8px; }
 .action-proposal pre { max-height: 145px; overflow: auto; padding: 9px; border-radius: 5px; background: #f6f8fa; color: #586d7e; font-size: 8px; line-height: 1.5; white-space: pre-wrap; }
 .action-proposal small { color: #8c9aa5; font-size: 8px; }
+.action-approval-info { display: block; margin-top: 6px; line-height: 1.5; }
+.action-failure-info { display: block; margin-top: 6px; color: #a64e58 !important; }
 .action-review-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .action-review-buttons .primary-button, .action-review-buttons .secondary-button { min-height: 30px; padding: 0 12px; font-size: 9px; }
 .users-card { padding-bottom: 5px; }
@@ -460,6 +464,32 @@ button:disabled { cursor: not-allowed; opacity: .62; }
   color: #247b72;
   font-size: 0.75rem;
   padding: 0.3rem 0.65rem;
+}
+
+.memory-index-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0.8rem 0;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.55rem;
+  font-size: 0.8rem;
+}
+
+.memory-index-indexed {
+  background: #eff8f5;
+  color: #247b72;
+}
+
+.memory-index-pending {
+  background: #fff8e9;
+  color: #8b6a2d;
+}
+
+.memory-index-failed {
+  background: #fff1f1;
+  color: #9c4a52;
 }
 
 .outcome-list > div {

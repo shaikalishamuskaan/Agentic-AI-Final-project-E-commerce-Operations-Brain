@@ -23,19 +23,27 @@ Other useful questions include:
 
 The assistant reports only supported measurements. It does not claim a root cause from shared timing alone.
 
-## 3. Run a controlled what-if scenario and action
+## 3. Demonstrate simulations and the run event log
 
-As an `ADMIN` or `OPS_MANAGER`, open **Simulations** and create the starter scenario. It uses a real NovaMart product and warehouse, links a campaign when available, and creates new simulated events with a run ID and seed. Those events do not update the imported historical tables.
+Sign in as an `ADMIN` or `OPS_MANAGER`. Open **Simulations**, choose **Create starter version**, then **Generate isolated run**. The starter scenario links a NovaMart product and warehouse, and a campaign when one is available. Point out the generated run ID, seed, event count, and coverage; each run is isolated from imported historical tables.
 
-Open **Action approvals** and propose an action for that run. A different authorized user must approve the same proposal version and payload. After execution, verify the action status and event in the same run. Retrying the workflow is idempotent. The effect is simulated; it does not call a live store API.
+Select **Inspect** on the new run. Expand an event payload to show its type, entity, timestamp, and provenance. This is also where an approved action is verified: return after action execution, refresh the run event log, and find the **Approved action** `inventory.movement` event. Expand **Inspect action result** and show `movement_type: approved_restock`, `units_delta`, and the matching `action_proposal_id`.
 
-## 4. Save and recall an incident
+## 4. Demonstrate four-eyes action approval
 
-An authorized operator can save evidence through `POST /api/v1/incidents/learn`. Use outcome status `NOT_MEASURED` unless an outcome has been observed at a specific time with evidence. The **Incident memory** page lists owner-scoped incidents and clearly labels outcomes. A similar-incident response is contextual memory, not proof that the same cause or action will apply again.
+Use two separate authorized accounts (or two separate browser profiles). In the proposer session, open **Action approvals**, select the completed run, leave the action type as **Restock a product**, enter a positive quantity and a short reason, then submit. Show that the proposal is **PENDING_APPROVAL** and is tied to that run.
+
+In the second operator's session, open **Action approvals** and approve the pending proposal. Return to the proposer session: the queue refreshes the status while the worker runs. Wait for **EXECUTED** before claiming success. The proposal shows the reviewer and terminal status; go back to **Simulations** and inspect the same run's approved restock event. This adapter only changes simulated run data; it does not call a live store API. If it stays **APPROVED**, check that Temporal and the Temporal worker are healthy before continuing the demo.
+
+## 5. Save an investigation to incident memory
+
+In **Assistant**, select **Simulation only** and the run you just used. Ask an inventory question within its coverage, wait for **Answer ready**, then expand **See supporting details** to show the run provenance and evidence IDs. Enter an accurate action/follow-up note and choose **Save incident and actions**. The saved record starts with **Outcome not measured**; do not imply that the restock caused a result.
+
+Open **Incident memory** and refresh. Show the incident, its simulated origin, period, and indexing status. If the vector index is **FAILED**, the incident facts are still saved in PostgreSQL; use **Retry indexing** after Qdrant and the embedding model are available. For a measured outcome, open **Record measured outcome** only when you have an observed value, a valid evidence ID, and the time it was measured. The saved measure creates a new memory version; it still does not establish causality.
 
 ## What to capture for a mentor review
 
-Capture the selected mode and period, the domain finding and its evidence source, the action proposal and distinct approver, and the terminal status. Use safe IDs only. Never include passwords, bearer tokens, private keys, provider API keys, or raw customer messages in screenshots.
+Capture the selected mode and period, domain finding and evidence source, run ID and event payload, action proposal and distinct approver, terminal status, and incident outcome/indexing status. Use safe IDs only. Never include passwords, bearer tokens, private keys, provider API keys, or raw customer messages in screenshots.
 
 ## Runtime verification status
 

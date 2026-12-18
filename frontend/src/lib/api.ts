@@ -376,6 +376,9 @@ export interface IncidentHistoryItem {
   period_start: string | null;
   period_end: string | null;
   created_at: string | null;
+  learning_document_id: string | null;
+  learning_version: number | null;
+  indexing_status: "PENDING" | "INDEXED" | "FAILED" | null;
   outcomes: Array<{
     status: string;
     measured_outcome: Record<string, unknown> | null;

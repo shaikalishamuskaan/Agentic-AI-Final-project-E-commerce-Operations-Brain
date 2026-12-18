@@ -11,6 +11,7 @@ from qdrant_client.models import ScoredPoint
 from app.agents.contracts import InvestigationRequest
 from app.database.models import User
 from app.database.models.memory import Incident, IncidentLearningDocument, IncidentOutcome
+from app.memory import api as memory_api
 from app.memory import embeddings, retrieval, service
 from app.memory.qdrant import (
     deterministic_point_id,
@@ -128,6 +129,26 @@ def test_incident_learning_api_is_operator_only_and_persists_on_index_failure(
             assert history.status_code == 200
             assert history.json()[0]["id"] == response.json()["incident_id"]
             assert history.json()[0]["outcomes"][0]["status"] == "NOT_MEASURED"
+            assert history.json()[0]["indexing_status"] == "FAILED"
+            assert (
+                history.json()[0]["learning_document_id"] == response.json()["learning_document_id"]
+            )
+
+            def reindex_document(session_factory, _settings, document_id) -> None:
+                with session_factory.begin() as session:
+                    document = session.get(IncidentLearningDocument, document_id)
+                    assert document is not None
+                    document.indexing_status = "INDEXED"
+                    document.last_error = None
+
+            monkeypatch.setattr(memory_api, "index_learning_document", reindex_document)
+            retry = await client.post(
+                f"/api/v1/incidents/learning-documents/{response.json()['learning_document_id']}/index",
+                headers=headers,
+            )
+            assert retry.status_code == 204
+            reindexed_history = await client.get("/api/v1/incidents", headers=headers)
+            assert reindexed_history.json()[0]["indexing_status"] == "INDEXED"
 
             analyst_login = await client.post(
                 "/api/v1/auth/login",

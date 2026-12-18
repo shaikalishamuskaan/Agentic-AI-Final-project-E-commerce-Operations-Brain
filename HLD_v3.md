@@ -98,62 +98,96 @@ The Compose stack contains `postgres`, `temporal-postgres`, `temporal`, `qdrant`
 
 ```mermaid
 flowchart TB
-    subgraph L1["Presentation layer"]
-        WEB["React and TypeScript web app"]
+    subgraph L1[1. User interface layer]
+        USER[Admin / Ops Manager / Analyst]
+        WEB[React + TypeScript web app<br/>Overview · Assistant · Simulations · Actions · Memory · Team]
+        USER --> WEB
     end
 
-    subgraph L2["API and application layer"]
-        API["FastAPI routes"]
-        AUTH["JWT authentication and role checks"]
-        APP["Conversation and business application services"]
-        API --> AUTH --> APP
+    subgraph L2[2. API and security layer]
+        API[FastAPI REST API]
+        AUTH[Authentication · roles · ownership checks]
+        API --> AUTH
     end
 
-    subgraph L3["Durable orchestration layer"]
-        DISPATCH["Outbox dispatcher"]
-        TEMPORAL["Temporal server"]
-        WORKER["Temporal worker"]
-        GRAPH["LangGraph investigation graph"]
-        ACTION_WORKFLOW["Action approval workflow"]
-        DISPATCH --> TEMPORAL --> WORKER
-        WORKER --> GRAPH
-        WORKER --> ACTION_WORKFLOW
+    subgraph L3[3. Application and workflow layer]
+        APP[Conversation · dashboard · simulation · action · memory services]
+        OUTBOX[Transactional outbox dispatcher]
+        TEMPORAL[Temporal server and worker]
+        ACTION_WORKFLOW[Action approval workflow]
+        APP --> OUTBOX --> TEMPORAL
+        TEMPORAL --> ACTION_WORKFLOW
     end
 
-    subgraph L4["Domain and integration layer"]
-        TOOLS["Sales, inventory, marketing, payments, support, and memory tools"]
-        SIM["Simulation and approved action services"]
-        MEMORY["Incident retrieval service"]
-        EMBED["Sentence Transformers"]
-        GROQ["Optional Groq model"]
-        TRACE["Optional LangSmith tracing"]
-        IMPORT["NovaMart import CLI"]
+    subgraph L4[4. Domain and analytics layer]
+        SUPERVISOR[LangGraph Supervisor agent<br/>plan question and route domains]
+        SALES[Sales specialist agent]
+        STOCK[Inventory specialist agent]
+        MKT[Marketing specialist agent]
+        PAYMENTS[Payments specialist agent]
+        SUPPORT[Customer Support specialist agent]
+        MEMORY[Incident Memory specialist agent]
+        TOOLS[Typed, read-only domain tools<br/>deterministic SQL analytics]
+        REFLECTION[Reflection agent<br/>check gaps, limits, contradictions]
+        FOLLOWUP[Bounded follow-up router<br/>up to 2 additional cycles]
+        RCA[Root-cause assessment<br/>cross-domain questions only]
+        PLAN[Action Planning node<br/>recommendations only]
+        REPORT[Structured evidence report]
+        SIM[Simulation generators and approved action executor]
+        ACTION_WORKFLOW --> SIM
+        SUPERVISOR --> SALES
+        SUPERVISOR --> STOCK
+        SUPERVISOR --> MKT
+        SUPERVISOR --> PAYMENTS
+        SUPERVISOR --> SUPPORT
+        SUPERVISOR --> MEMORY
+        SALES --> TOOLS
+        STOCK --> TOOLS
+        MKT --> TOOLS
+        PAYMENTS --> TOOLS
+        SUPPORT --> TOOLS
+        TOOLS --> REFLECTION
+        MEMORY --> REFLECTION
+        REFLECTION -->|evidence gaps| FOLLOWUP
+        FOLLOWUP --> SALES
+        FOLLOWUP --> STOCK
+        FOLLOWUP --> MKT
+        FOLLOWUP --> PAYMENTS
+        FOLLOWUP --> SUPPORT
+        FOLLOWUP --> MEMORY
+        REFLECTION -->|review complete| RCA --> PLAN --> REPORT
     end
 
-    subgraph L5["Persistence layer"]
-        PG[("PostgreSQL")]
-        OUTBOX["Transactional outbox table"]
-        QDRANT[("Qdrant incident index")]
+    subgraph L5[5. Data and integration layer]
+        PG[(PostgreSQL<br/>source of truth)]
+        QDRANT[(Qdrant<br/>similarity index)]
+        EMBED[Sentence Transformers embeddings]
+        MODEL[Optional Groq planner / reflection]
+        TRACE[Optional LangSmith traces]
+        IMPORT[One-shot NovaMart importer]
+        ARCHIVE[(Local NovaMart CSV archive)]
+        ARCHIVE --> IMPORT
     end
 
-    SOURCE[("NovaMart source archive")]
-
-    WEB --> API
+    WEB -->|REST + access token| API
     APP --> PG
-    APP --> OUTBOX
-    OUTBOX --> DISPATCH
-    GRAPH --> TOOLS --> PG
-    ACTION_WORKFLOW --> SIM --> PG
-    GRAPH --> MEMORY
-    MEMORY --> PG
+    OUTBOX --> PG
+    TOOLS --> PG
     MEMORY --> EMBED --> QDRANT
-    GRAPH -. optional .-> GROQ
-    GRAPH -. optional .-> TRACE
+    MEMORY --> PG
+    QDRANT --> MEMORY
+    SIM --> PG
+    TEMPORAL --> SUPERVISOR
+    SUPERVISOR -. optional planning .-> MODEL
+    REFLECTION -. optional review .-> MODEL
+    SUPERVISOR -. optional trace .-> TRACE
     IMPORT --> PG
-    SOURCE --> IMPORT
+
+    classDef layer fill:#f3f6fb,stroke:#54708f,color:#102033
+    class L1,L2,L3,L4,L5 layer
 ```
 
-The layers are deployment responsibilities, not separate microservices. The API and domain services run in one FastAPI process. The dispatcher, Temporal workflows, and activities run in the Temporal worker process; Temporal Server coordinates durable work. PostgreSQL and Qdrant are separate services.
+The layers describe responsibilities and dependencies, not separate microservices. The UI is a separate frontend service. FastAPI hosts the API and application services in one modular backend. The Temporal worker runs the outbox dispatcher, workflows, and activities; Temporal Server coordinates durable work. The LangGraph supervisor selects specialist nodes, which can run in parallel. Reflection may route at most two follow-up cycles before root-cause assessment, action planning, and report generation. Specialist tools read evidence and calculate metrics; they do not execute actions. PostgreSQL and Qdrant are separate services. Groq and LangSmith are optional integrations.
 
 ## 5. Data architecture and provenance
 

@@ -65,6 +65,8 @@ def _response(session: Session, item: ActionProposal) -> dict[str, object]:
         "proposed_by": str(item.proposed_by),
         "expires_at": item.expires_at.isoformat() if item.expires_at else None,
         "created_at": item.created_at.isoformat() if item.created_at else None,
+        "completed_at": item.completed_at.isoformat() if item.completed_at else None,
+        "failure_category": item.failure_category,
         "approvals": [
             {
                 "approver_id": str(approval.approver_id),

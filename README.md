@@ -2,6 +2,8 @@
 
 A local, evidence-first operations assistant built around the synthetic NovaMart v1 dataset. The app answers business questions from normalized historical records, investigates across domains, proposes simulation-only actions for a separate human approver, and recalls saved incidents.
 
+For a plain-language explanation of the whole project, its layered architecture, flows, data modes, dataset, and ER overview, read the [Project Guide](PROJECT_GUIDE.md). The detailed architecture is in [HLD_v3.md](HLD_v3.md), and the database/API implementation details are in [LLD_v3.md](LLD_v3.md).
+
 ## What happens when someone asks a question
 
 1. React sends an authenticated request to FastAPI.

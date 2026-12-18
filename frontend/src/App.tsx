@@ -371,6 +371,12 @@ function DashboardPage() {
     </>
   );
 }
+interface SavedIncidentState {
+  incident_id: string;
+  learning_document_id: string;
+  indexing_status: "PENDING" | "INDEXED" | "FAILED";
+}
+
 function AssistantPage({ user }: { user: CurrentUser }) {
   const canUseSimulations = user.role === "ADMIN" || user.role === "OPS_MANAGER";
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -392,8 +398,9 @@ function AssistantPage({ user }: { user: CurrentUser }) {
   const [investigationResults, setInvestigationResults] = useState<
     Record<string, { status: string; report?: InvestigationReport; error?: string }>
   >({});
-  const [savedIncidents, setSavedIncidents] = useState<Record<string, string>>({});
+  const [savedIncidents, setSavedIncidents] = useState<Record<string, SavedIncidentState>>({});
   const [incidentSaving, setIncidentSaving] = useState<string | null>(null);
+  const [incidentIndexing, setIncidentIndexing] = useState<string | null>(null);
   const [incidentActions, setIncidentActions] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -572,14 +579,31 @@ function AssistantPage({ user }: { user: CurrentUser }) {
         root_cause_classification: "UNKNOWN",
         outcome_status: "NOT_MEASURED",
       };
-      const result = await apiRequest<{ incident_id: string }>("/incidents/learn", {
+      const result = await apiRequest<SavedIncidentState>("/incidents/learn", {
         method: "POST", body: JSON.stringify(payload),
       });
-      setSavedIncidents((current) => ({ ...current, [investigationId]: result.incident_id }));
+      setSavedIncidents((current) => ({ ...current, [investigationId]: result }));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Incident could not be saved to memory.");
     } finally {
       setIncidentSaving(null);
+    }
+  };
+
+  const retryIncidentIndex = async (investigationId: string, documentId: string) => {
+    setIncidentIndexing(investigationId);
+    setError("");
+    try {
+      await apiRequest<void>(`/incidents/learning-documents/${documentId}/index`, { method: "POST" });
+      setSavedIncidents((current) => ({
+        ...current,
+        [investigationId]: { ...current[investigationId], indexing_status: "INDEXED" },
+      }));
+      setNotice("Incident facts are now indexed for future similarity search.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Incident memory indexing could not be retried.");
+    } finally {
+      setIncidentIndexing(null);
     }
   };
 
@@ -670,7 +694,20 @@ function AssistantPage({ user }: { user: CurrentUser }) {
                             {canUseSimulations && (
                               <div className="incident-memory-save">
                                 {savedIncidents[investigationId] ? (
-                                  <small>Saved to Incident memory · outcome not measured</small>
+                                  <div className="incident-save-status">
+                                    <small>Saved to Incident memory · outcome not measured</small>
+                                    {savedIncidents[investigationId].indexing_status === "INDEXED" ? (
+                                      <small>Search indexing ready · incident {savedIncidents[investigationId].incident_id.slice(0, 8)}</small>
+                                    ) : (
+                                      <>
+                                        <small>Incident facts are saved, but semantic search indexing is {savedIncidents[investigationId].indexing_status.toLowerCase()}.</small>
+                                        <button className="secondary-button" disabled={incidentIndexing === investigationId}
+                                          onClick={() => void retryIncidentIndex(investigationId, savedIncidents[investigationId].learning_document_id)}>
+                                          {incidentIndexing === investigationId ? "Retrying index…" : "Retry memory indexing"}
+                                        </button>
+                                      </>
+                                    )}
+                                  </div>
                                 ) : (
                                   <>
                                     <label className="field-label" htmlFor={`incident-actions-${investigationId}`}>Actions taken or follow-up</label>
@@ -1073,6 +1110,7 @@ function SimulationsPage() {
         body: JSON.stringify({ scenario_id: selectedScenario, seed }),
       });
       setRuns((items) => [run, ...items]);
+      setSelectedRunId(run.id);
       setNotice(`Run completed with ${run.event_count.toLocaleString()} isolated simulated events.`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Simulation run could not be created.");
@@ -1117,7 +1155,7 @@ function SimulationsPage() {
               {runs.map((run) => (
                 <article key={run.id} className="run-row">
                   <div className="run-status-icon">✓</div>
-                  <div className="run-info"><strong>{scenarios.find((item) => item.id === run.scenario_id)?.name || "Simulation scenario"}</strong><span>Seed {run.seed} <b>·</b> {run.scenario_version} <b>·</b> {run.generator_version}</span><small className="run-coverage">{simulationCoverageLabel(run)}</small><small>Contains: {simulationDomainLabels(run).join(", ") || "No recognized business events"}</small><small>{run.created_at ? new Date(run.created_at).toLocaleString() : "Recently completed"}</small></div>
+                  <div className="run-info"><strong>{scenarios.find((item) => item.id === run.scenario_id)?.name || "Simulation scenario"}</strong><span>Seed {run.seed} <b>·</b> {run.scenario_version} <b>·</b> {run.generator_version}</span><small className="run-id">Run ID {run.id}</small><small className="run-coverage">{simulationCoverageLabel(run)}</small><small>Contains: {simulationDomainLabels(run).join(", ") || "No recognized business events"}</small><small>{run.created_at ? new Date(run.created_at).toLocaleString() : "Recently completed"}</small></div>
                   <div className="run-event-count"><strong>{run.event_count}</strong><span>events</span></div>
                   <button
                     className="run-inspect-button"
@@ -1197,6 +1235,15 @@ interface ActionProposalView {
   status: string;
   proposed_by: string;
   expires_at: string | null;
+  created_at: string | null;
+  completed_at: string | null;
+  failure_category: string | null;
+  approvals: Array<{
+    approver_id: string;
+    decision: string;
+    comment: string | null;
+    decided_at: string;
+  }>;
 }
 
 const actionTypes = [
@@ -1236,8 +1283,10 @@ function ActionsPage({ user }: { user: CurrentUser }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [statusPollAttempts, setStatusPollAttempts] = useState(0);
 
   const load = useCallback(async () => {
+    setStatusPollAttempts(0);
     setError("");
     try {
       const [runRows, scenarioRows, catalogResult, proposalRows] = await Promise.all([
@@ -1260,6 +1309,38 @@ function ActionsPage({ user }: { user: CurrentUser }) {
   }, []);
 
   useEffect(() => { void load(); }, [load]);
+
+  useEffect(() => {
+    const waitingForExecution = proposals.some((proposal) =>
+      ["APPROVED", "EXECUTING"].includes(proposal.status),
+    );
+    if (!waitingForExecution) {
+      if (statusPollAttempts > 0) setStatusPollAttempts(0);
+      return;
+    }
+    if (statusPollAttempts >= 30) return;
+    const timer = window.setTimeout(() => {
+      setStatusPollAttempts((attempts) => attempts + 1);
+      void apiRequest<ActionProposalView[]>("/action-proposals")
+        .then((latest) => {
+          const completed = latest.find((proposal) => {
+            const previous = proposals.find((item) => item.id === proposal.id);
+            return previous && ["APPROVED", "EXECUTING"].includes(previous.status)
+              && ["EXECUTED", "FAILED"].includes(proposal.status);
+          });
+          if (completed) {
+            setNotice(completed.status === "EXECUTED"
+              ? `${completed.action_type.replaceAll("_", " ")} executed in its simulation run.`
+              : `Action execution failed${completed.failure_category ? ` (${completed.failure_category})` : ""}.`);
+          }
+          setProposals(latest);
+        })
+        .catch((reason: unknown) => {
+          setError(reason instanceof Error ? reason.message : "Action status could not be refreshed.");
+        });
+    }, 1800);
+    return () => window.clearTimeout(timer);
+  }, [proposals, statusPollAttempts]);
 
   const selectedRun = runs.find((run) => run.id === runId);
   const selectedScenario = scenarios.find((scenario) => scenario.id === selectedRun?.scenario_id);
@@ -1326,21 +1407,40 @@ function ActionsPage({ user }: { user: CurrentUser }) {
     return null;
   })();
 
+  const submitDraft = async (proposal: ActionProposalView) => {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const submitted = await apiRequest<ActionProposalView>(`/action-proposals/${proposal.id}/submit`, { method: "POST" });
+      setProposals((items) => items.map((item) => item.id === submitted.id ? submitted : item));
+      setNotice("Proposal submitted for approval. A different authorized operator must approve it.");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The draft could not be submitted.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const createProposal = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!runId || !actionPayload) return;
     setBusy(true);
     setError("");
     setNotice("");
+    let draft: ActionProposalView | null = null;
     try {
-      const proposal = await apiRequest<ActionProposalView>("/action-proposals", {
+      const createdDraft = await apiRequest<ActionProposalView>("/action-proposals", {
         method: "POST",
         body: JSON.stringify({ action_type: actionType, payload: actionPayload }),
       });
-      const submitted = await apiRequest<ActionProposalView>(`/action-proposals/${proposal.id}/submit`, { method: "POST" });
+      draft = createdDraft;
+      setProposals((items) => [createdDraft, ...items]);
+      const submitted = await apiRequest<ActionProposalView>(`/action-proposals/${createdDraft.id}/submit`, { method: "POST" });
+      setProposals((items) => items.map((item) => item.id === submitted.id ? submitted : item));
       setNotice("Proposal submitted for approval. Execution will only write to this simulation run.");
-      setProposals((items) => [submitted, ...items]);
     } catch (reason) {
+      if (draft) setNotice("The draft was saved but submission failed. Retry submission from the proposal queue.");
       setError(reason instanceof Error ? reason.message : "The action proposal could not be submitted.");
     } finally {
       setBusy(false);
@@ -1377,6 +1477,9 @@ function ActionsPage({ user }: { user: CurrentUser }) {
       <PageHeading eyebrow="SIMULATED ACTIONS" title="Propose a controlled operation." description="Every action targets a completed simulation run, requires a separate approver, and is recorded in the audit trail." action={<span className="data-badge simulated-badge">SIMULATED ONLY</span>} />
       {error && <div className="inline-error page-error">{error}</div>}
       {notice && <div className="notice-bar page-notice"><span>✓</span>{notice}</div>}
+      {statusPollAttempts >= 30 && proposals.some((proposal) => ["APPROVED", "EXECUTING"].includes(proposal.status)) && (
+        <div className="inline-error page-error">Execution is still pending. Automatic checks paused; refresh the queue or check the Temporal worker.</div>
+      )}
       <div className="simulation-grid">
         <section className="surface-card action-form-card">
           <div className="section-title"><div><span className="eyebrow">NEW PROPOSAL</span><h2>Action details</h2></div></div>
@@ -1492,6 +1595,14 @@ function ActionsPage({ user }: { user: CurrentUser }) {
                   <code>Run {item.simulation_run_id}</code>
                   <pre>{JSON.stringify(item.payload, null, 2)}</pre>
                   <small>Version {item.version} · SHA-256 {item.payload_hash.slice(0, 12)}…</small>
+                  {item.approvals.map((approval) => (
+                    <small className="action-approval-info" key={`${approval.approver_id}-${approval.decision}`}>
+                      {approval.decision === "APPROVE" ? "Approved" : "Rejected"} by operator {approval.approver_id.slice(0, 8)} · {new Date(approval.decided_at).toLocaleString()}
+                    </small>
+                  ))}
+                  {["APPROVED", "EXECUTING"].includes(item.status) && <small className="action-approval-info">Waiting for the simulation worker to finish; this status refreshes automatically.</small>}
+                  {item.failure_category && <small className="action-failure-info">Execution failure: {item.failure_category}</small>}
+                  {item.status === "DRAFT" && <div className="action-review-buttons"><button className="secondary-button" disabled={busy} onClick={() => void submitDraft(item)}>Retry submission</button></div>}
                   {canReview(item) && <div className="action-review-buttons"><button className="secondary-button" disabled={busy} onClick={() => void decide(item, "reject")}>Reject</button><button className="primary-button" disabled={busy} onClick={() => void decide(item, "approve")}>Approve</button></div>}
                 </article>
               ))}
@@ -1507,37 +1618,53 @@ function MemoryPage() {
   const [incidents, setIncidents] = useState<IncidentHistoryItem[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [retryingIncidentId, setRetryingIncidentId] = useState<string | null>(null);
 
-  const refreshIncidents = async () => {
+  const refreshIncidents = useCallback(async () => {
+    setError("");
+    setLoading(true);
     try {
       const result = await apiRequest<IncidentHistoryItem[]>("/incidents");
       setIncidents(result);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Incident history could not be refreshed.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshIncidents();
+  }, [refreshIncidents]);
+
+  const retryIndexing = async (incident: IncidentHistoryItem) => {
+    if (!incident.learning_document_id) return;
+    setRetryingIncidentId(incident.id);
+    setNotice("");
+    setError("");
+    try {
+      await apiRequest<void>(`/incidents/learning-documents/${incident.learning_document_id}/index`, { method: "POST" });
+      await refreshIncidents();
+      setNotice(`Incident "${incident.title}" is indexed for similarity search.`);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Incident memory indexing could not be retried.");
+    } finally {
+      setRetryingIncidentId(null);
     }
   };
 
-  useEffect(() => {
-    let active = true;
-    apiRequest<IncidentHistoryItem[]>("/incidents")
-      .then((result) => { if (active) setIncidents(result); })
-      .catch((reason: unknown) => {
-        if (active) setError(reason instanceof Error ? reason.message : "Incident history could not be loaded.");
-      });
-    return () => { active = false; };
-  }, []);
-
   return (
     <>
-      <PageHeading eyebrow="LONG-TERM MEMORY" title="Incident history" description="Review what was learned before and whether an outcome was measured." />
+      <PageHeading eyebrow="LONG-TERM MEMORY" title="Incident history" description="Review what was learned before and whether an outcome was measured." action={<button className="secondary-button" onClick={() => void refreshIncidents()} disabled={loading}>Refresh incidents</button>} />
       {error && <div className="inline-error page-error">{error}</div>}
       {notice && <div className="notice-bar page-notice">{notice}</div>}
-      {incidents.length === 0 && !error ? (
+      {loading && incidents.length === 0 ? <LoadingPanel label="Loading incident history…" /> : incidents.length === 0 && !error ? (
         <section className="surface-card empty-state-card">
           <h2>No incidents saved yet</h2>
-          <p>When an operator saves an investigation as an incident, its evidence and measured outcomes will appear here.</p>
+          <p>Save a completed investigation from Assistant to add its evidence and outcome status here.</p>
         </section>
-      ) : (
+      ) : incidents.length > 0 ? (
         <div className="memory-list">
           {incidents.map((incident) => (
             <article className="surface-card memory-card" key={incident.id}>
@@ -1548,25 +1675,35 @@ function MemoryPage() {
               <p>{incident.summary}</p>
               {incident.root_cause_summary && <p><strong>Assessment:</strong> {incident.root_cause_summary}</p>}
               <div className="memory-tags">{incident.domains.map((domain) => <span key={domain}>{domain}</span>)}{incident.record_origins.map((origin) => <span key={origin}>{origin}</span>)}</div>
+              <div className={`memory-index-status memory-index-${(incident.indexing_status ?? "PENDING").toLowerCase()}`}>
+                <span>Search index: {incident.indexing_status ?? "PENDING"}{incident.learning_version ? ` · version ${incident.learning_version}` : ""}</span>
+                {incident.indexing_status === "FAILED" && incident.learning_document_id && (
+                  <button className="secondary-button" onClick={() => void retryIndexing(incident)} disabled={retryingIncidentId === incident.id}>
+                    {retryingIncidentId === incident.id ? "Retrying…" : "Retry indexing"}
+                  </button>
+                )}
+              </div>
               <div className="outcome-list">
                 {incident.outcomes.map((outcome, index) => (
                   <div key={`${outcome.status}-${index}`}><strong>{outcome.status === "MEASURED" ? "Measured outcome" : "Outcome not measured"}</strong><span>{outcome.measured_outcome ? JSON.stringify(outcome.measured_outcome) : "No improvement is claimed without a recorded measurement."}</span></div>
                 ))}
               </div>
-              <MeasuredOutcomeForm incidentId={incident.id} onSaved={async () => {
+              <MeasuredOutcomeForm incidentId={incident.id} onSaved={async (indexingStatus) => {
                 await refreshIncidents();
-                setNotice(`Measured outcome recorded for “${incident.title}”.`);
+                setNotice(indexingStatus === "INDEXED"
+                  ? `Measured outcome recorded and indexed for "${incident.title}".`
+                  : `Measured outcome recorded for "${incident.title}", but semantic indexing failed. The PostgreSQL record is retained.`);
               }} />
               <small>{incident.period_start && incident.period_end ? `${incident.period_start} to ${incident.period_end} · ` : ""}{incident.created_at ? new Date(incident.created_at).toLocaleString() : ""}</small>
             </article>
           ))}
         </div>
-      )}
+      ) : null}
     </>
   );
 }
 
-function MeasuredOutcomeForm({ incidentId, onSaved }: { incidentId: string; onSaved: () => Promise<void> }) {
+function MeasuredOutcomeForm({ incidentId, onSaved }: { incidentId: string; onSaved: (indexingStatus: string) => Promise<void> }) {
   const [metric, setMetric] = useState("");
   const [value, setValue] = useState("");
   const [unit, setUnit] = useState("");
@@ -1584,7 +1721,7 @@ function MeasuredOutcomeForm({ incidentId, onSaved }: { incidentId: string; onSa
     setBusy(true);
     setError("");
     try {
-      await apiRequest(`/incidents/${incidentId}/outcomes`, {
+      const result = await apiRequest<{ indexing_status: string }>(`/incidents/${incidentId}/outcomes`, {
         method: "POST",
         body: JSON.stringify({
           measured_outcome: { metric: metric.trim(), value: value.trim(), unit: unit.trim() },
@@ -1592,7 +1729,7 @@ function MeasuredOutcomeForm({ incidentId, onSaved }: { incidentId: string; onSa
           measured_at: new Date(measuredAt).toISOString(),
         }),
       });
-      await onSaved();
+      await onSaved(result.indexing_status);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "The outcome could not be saved.");
     } finally {

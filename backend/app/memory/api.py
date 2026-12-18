@@ -33,36 +33,53 @@ def list_incident_history(
     session: Session = Depends(get_session),
 ) -> list[dict[str, object]]:
     """Return owner-scoped incident history with its recorded outcomes."""
-    query = select(Incident).options(selectinload(Incident.outcomes))
+    query = select(Incident).options(
+        selectinload(Incident.outcomes),
+        selectinload(Incident.learning_documents),
+    )
     if actor.role != UserRole.ADMIN:
         query = query.where(Incident.requested_by == actor.id)
     incidents = session.scalars(query.order_by(Incident.created_at.desc()).limit(100)).all()
-    return [
-        {
-            "id": str(incident.id),
-            "title": incident.title,
-            "summary": incident.summary,
-            "severity": incident.severity,
-            "status": incident.status,
-            "domains": incident.domains,
-            "root_cause_classification": incident.root_cause_classification,
-            "root_cause_summary": incident.root_cause_summary,
-            "record_origins": incident.record_origins,
-            "period_start": incident.period_start.isoformat() if incident.period_start else None,
-            "period_end": incident.period_end.isoformat() if incident.period_end else None,
-            "created_at": incident.created_at.isoformat() if incident.created_at else None,
-            "outcomes": [
-                {
-                    "status": outcome.status,
-                    "measured_outcome": outcome.measured_outcome,
-                    "evidence_refs": outcome.evidence_refs,
-                    "measured_at": outcome.measured_at.isoformat() if outcome.measured_at else None,
-                }
-                for outcome in sorted(incident.outcomes, key=lambda item: item.created_at)
-            ],
-        }
-        for incident in incidents
-    ]
+    history = []
+    for incident in incidents:
+        latest_document = max(
+            incident.learning_documents,
+            key=lambda document: document.learning_version,
+            default=None,
+        )
+        history.append(
+            {
+                "id": str(incident.id),
+                "title": incident.title,
+                "summary": incident.summary,
+                "severity": incident.severity,
+                "status": incident.status,
+                "domains": incident.domains,
+                "root_cause_classification": incident.root_cause_classification,
+                "root_cause_summary": incident.root_cause_summary,
+                "record_origins": incident.record_origins,
+                "period_start": incident.period_start.isoformat()
+                if incident.period_start
+                else None,
+                "period_end": incident.period_end.isoformat() if incident.period_end else None,
+                "created_at": incident.created_at.isoformat() if incident.created_at else None,
+                "learning_document_id": str(latest_document.id) if latest_document else None,
+                "learning_version": latest_document.learning_version if latest_document else None,
+                "indexing_status": latest_document.indexing_status if latest_document else None,
+                "outcomes": [
+                    {
+                        "status": outcome.status,
+                        "measured_outcome": outcome.measured_outcome,
+                        "evidence_refs": outcome.evidence_refs,
+                        "measured_at": outcome.measured_at.isoformat()
+                        if outcome.measured_at
+                        else None,
+                    }
+                    for outcome in sorted(incident.outcomes, key=lambda item: item.created_at)
+                ],
+            }
+        )
+    return history
 
 
 class IncidentLearningResponse(BaseModel):

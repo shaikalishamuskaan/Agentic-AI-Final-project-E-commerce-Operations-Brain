@@ -24,6 +24,7 @@ from app.database.models import (
     User,
 )
 from app.simulation.schemas import SimulationConfig
+from app.simulation.service import list_run_events
 
 
 def test_approved_action_is_separate_approved_simulated_and_idempotent() -> None:
@@ -158,6 +159,15 @@ def test_approved_action_is_separate_approved_simulated_and_idempotent() -> None
         assert events[0].payload["action_proposal_id"] == str(proposal_id)
         assert events[0].payload["source_product_id"] == "novamart-prod-1"
         assert events[0].payload["source_warehouse_id"] == "novamart-warehouse-1"
+        run_events = list_run_events(session, proposer, run.id, limit=100, offset=0)
+        restock_event = next(
+            item
+            for item in run_events
+            if item["payload"].get("action_proposal_id") == str(proposal_id)
+        )
+        assert restock_event["event_type"] == "inventory.movement"
+        assert restock_event["payload"]["movement_type"] == "approved_restock"
+        assert restock_event["payload"]["units_delta"] == 12
     engine.dispose()
 
 
